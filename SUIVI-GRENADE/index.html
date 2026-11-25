@@ -260,7 +260,7 @@ function lineAmt(c){return (c.qte!==''&&c.qte!=null&&c.pu!==''&&c.pu!=null)?num(
 
 /* ============ Stockage ============ */
 function snapshotData(){ const o={version:2,savedAt:new Date().toISOString(),_del:S._del||{}}; COLS.concat('config').forEach(c=>o[c]=S[c]); return o; }
-function persistLocal(){ if(MODE!=='local') return; try{ localStorage.setItem('g26_data',JSON.stringify(snapshotData())); }catch(e){} fsSchedule(); }
+function persistLocal(){ if(MODE!=='local') return; try{ localStorage.setItem('g26_data',JSON.stringify(snapshotData())); }catch(e){} fsSchedule(); srvSchedule(); }
 function loadLocal(){ let o=null; try{ o=JSON.parse(localStorage.getItem('g26_data')||'null'); }catch(e){}
   if(o){ COLS.concat('config').forEach(c=>{ if(o[c]) S[c]=o[c]; }); S._del=o._del||{}; }
   else { Object.keys(SEED).forEach(c=>S[c]=clone(SEED[c])); S.config={params:{...DEF}}; persistLocal(); } }
@@ -272,6 +272,37 @@ const IDB={db:null, open(){ return this.db||(this.db=new Promise((ok,ko)=>{ cons
 
 /* Dossier synchronisé (OneDrive / SharePoint) via l'accès aux fichiers de Chrome / Edge */
 const FS={dir:null,ok:false,need:false,lastMod:0,timer:null,busy:false};
+/* Stockage partagé sur le serveur (VPS) : données + pièces jointes, protégé par le mot de passe équipe (en-tête X-Token) */
+const SRV_ORIGIN='https://grenade.srv1745823.hstgr.cloud';
+const SRV={token:'',ok:false,lastMod:'',timer:null,busy:false,err:''};
+const srvVer=r=>(r.headers.get('ETag')||'')+'|'+(r.headers.get('Last-Modified')||'');
+const srvBase=()=>(location.origin===SRV_ORIGIN?'':SRV_ORIGIN)+'/api/';
+const srvUrl=path=>srvBase()+path.split('/').map(encodeURIComponent).join('/');
+async function srvFetch(path,opt={}){ return fetch(srvUrl(path),{...opt,cache:'no-store',headers:{...(opt.headers||{}),'X-Token':SRV.token}}); }
+async function srvGetData(){ const r=await srvFetch('data.json'); if(r.status===403) throw new Error('auth'); if(r.status===404) return {o:null,lm:''}; if(!r.ok) throw new Error('HTTP '+r.status); const t=await r.text(); return {o:t.trim()?JSON.parse(t):null,lm:srvVer(r)||''}; }
+async function srvPull(){ const {o,lm}=await srvGetData(); if(o){ mergeData(o); migrateLotsErp(); } SRV.lastMod=lm; SRV.ok=true; SRV.err='';
+  try{ localStorage.setItem('g26_data',JSON.stringify(snapshotData())); }catch(_){ } await srvWrite(); schedule(); syncLabel(); srvSyncPj(); }
+function srvSchedule(){ if(!SRV.ok) return; clearTimeout(SRV.timer); SRV.timer=setTimeout(srvWrite,800); }
+async function srvWrite(){ if(!SRV.ok) return; if(SRV.busy){ srvSchedule(); return; } SRV.busy=true;
+  try{ const h=await srvFetch('data.json',{method:'HEAD'}); const lm=srvVer(h)||'';
+    if(h.ok&&lm&&lm!==SRV.lastMod){ const {o}=await srvGetData(); if(o){ mergeData(o); migrateLotsErp(); try{ localStorage.setItem('g26_data',JSON.stringify(snapshotData())); }catch(_){ } schedule(); } }
+    const r=await srvFetch('data.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(snapshotData())}); if(!r.ok) throw new Error('HTTP '+r.status);
+    const h2=await srvFetch('data.json',{method:'HEAD'}); SRV.lastMod=srvVer(h2)||''; SRV.err=''; }
+  catch(e){ SRV.err=String(e?.message||e); toast('Enregistrement sur le serveur impossible ('+SRV.err+') : nouvel essai automatique.',6000); setTimeout(srvSchedule,15000); }
+  SRV.busy=false; syncLabel(); }
+async function srvCheck(){ if(!SRV.ok||SRV.busy) return; try{ const h=await srvFetch('data.json',{method:'HEAD'}); const lm=srvVer(h)||''; if(h.ok&&lm&&lm!==SRV.lastMod){ const {o,lm:l2}=await srvGetData(); if(o){ mergeData(o); migrateLotsErp(); SRV.lastMod=l2; try{ localStorage.setItem('g26_data',JSON.stringify(snapshotData())); }catch(_){ } fsSchedule(); schedule(); toast('Données mises à jour depuis le serveur'); } } }catch(_){ } }
+async function srvLogin(tok){ SRV.token=tok; try{ await srvPull(); try{ localStorage.setItem('g26_tok',tok); }catch(_){ } toast('Connecté au stockage partagé'); render(); return true; }
+  catch(e){ SRV.ok=false; SRV.token=''; toast(String(e?.message)==='auth'?'Mot de passe équipe incorrect':'Serveur injoignable ('+(e?.message||'')+')',6000); render(); return false; } }
+function srvLogout(){ SRV.ok=false; SRV.token=''; try{ localStorage.removeItem('g26_tok'); }catch(_){ } syncLabel(); render(); }
+async function srvInit(){ let t=''; try{ t=localStorage.getItem('g26_tok')||''; }catch(_){ } if(!t) return; SRV.token=t; try{ await srvPull(); render(); }catch(e){ SRV.ok=false; SRV.err=String(e?.message||e); if(SRV.err==='auth'){ SRV.token=''; try{ localStorage.removeItem('g26_tok'); }catch(_){ } } render(); } }
+const srvPjPath=(parts,name)=>'pj/'+[...parts.map(cleanName),Date.now().toString(36)+'_'+cleanName(name)].join('/');
+async function srvPutFile(path,blob){ const r=await srvFetch(path,{method:'PUT',body:blob}); if(!r.ok) throw new Error('HTTP '+r.status); return path; }
+/* Copie sur le serveur les pièces jointes rangées dans le dossier OneDrive (pour les collègues sans OneDrive synchronisé) */
+async function srvSyncPj(){ if(!SRV.ok||!FS.ok) return; let n=0;
+  for(const col of ['lots','pressages','citernes','expeditions','pf','livraisons']) for(const r0 of list(col)){ if(!(r0.pj||[]).some(p=>p.kind==='fs'&&!p.srv)) continue; const r=clone(r0); let ch=false;
+    for(const p of r.pj){ if(p.kind!=='fs'||p.srv) continue; try{ const {file}=await fsGetFile(p.path); p.srv=await srvPutFile(srvPjPath(p.path.split('/').slice(0,-1),p.name||file.name),file); ch=true; n++; }catch(_){ } }
+    if(ch){ try{ await save(col,r); }catch(_){ } } }
+  if(n) toast(n+' pièce(s) jointe(s) copiée(s) sur le serveur'); }
 const FS_FILE='donnees_suivi_grenade.json', FS_PJ='pieces_jointes';
 const fsSupported=()=>typeof window.showDirectoryPicker==='function';
 function mergeData(o){ ANA=null;
@@ -352,7 +383,7 @@ async function fsPull(){
   try{ await fsEnsureAll(); }catch(_){ }
   await fsWrite(); schedule(); syncLabel();
 }
-async function fsCheckRemote(){ if(!FS.ok||FS.busy) return; try{ const fh=await FS.dir.getFileHandle(FS_FILE); const f=await fh.getFile(); if(f.lastModified>FS.lastMod+500){ mergeData(JSON.parse(await f.text())); migrateLotsErp(); FS.lastMod=f.lastModified; try{ localStorage.setItem('g26_data',JSON.stringify(snapshotData())); }catch(_){ } schedule(); toast('Données mises à jour depuis le dossier partagé'); } }catch(_){ } }
+async function fsCheckRemote(){ if(!FS.ok||FS.busy) return; try{ const fh=await FS.dir.getFileHandle(FS_FILE); const f=await fh.getFile(); if(f.lastModified>FS.lastMod+500){ mergeData(JSON.parse(await f.text())); migrateLotsErp(); FS.lastMod=f.lastModified; srvSchedule(); try{ localStorage.setItem('g26_data',JSON.stringify(snapshotData())); }catch(_){ } schedule(); toast('Données mises à jour depuis le dossier partagé'); } }catch(_){ } }
 async function fsInit(){
   if(!fsSupported()) return; try{ const h=await IDB.get('dir','h'); if(!h) return; FS.dir=h;
     const p=await h.queryPermission({mode:'readwrite'}); if(p==='granted') await fsPull(); else { FS.need=true; syncLabel(); } }catch(_){ }
@@ -365,10 +396,13 @@ async function fsConnect(){
 async function fsReconnect(){ try{ if(await FS.dir.requestPermission({mode:'readwrite'})==='granted'){ await fsPull(); toast('Dossier reconnecté'); render(); } }catch(_){ toast('Reconnexion impossible'); } }
 async function fsDisconnect(){ await IDB.del('dir','h').catch(()=>{}); FS.dir=null; FS.ok=false; FS.need=false; syncLabel(); render(); toast('Dossier déconnecté : enregistrement dans ce navigateur uniquement'); }
 function syncLabel(){ if(MODE!=='local') return; const d=$('#syncDot'), t=$('#syncTxt');
-  if(FS.ok){ d.className='dot on'; t.innerHTML='Dossier partagé : <b>'+esc(FS.dir.name)+'</b>'; }
+  if(SRV.ok){ d.className='dot '+(SRV.err?'off':'on'); t.innerHTML='Stockage partagé (serveur)'+(FS.ok?' + dossier <b>'+esc(FS.dir.name)+'</b>':'')+(SRV.err?' · <span style="color:var(--ko)">erreur</span>':'')+' <button class="btn sm ghost" data-a="srvout" title="Se déconnecter du stockage partagé">✕</button>'; }
+  else if(FS.ok){ d.className='dot on'; t.innerHTML='Dossier partagé : <b>'+esc(FS.dir.name)+'</b>'; }
   else if(FS.need){ d.className='dot off'; t.innerHTML='<button class="btn sm" data-a="fsreconnect">Reconnecter le dossier '+esc(FS.dir?.name||'')+'</button>'; }
   else { d.className='dot off'; t.innerHTML=fsSupported()?'<button class="btn sm" data-a="fsconnect">Relier au dossier OneDrive</button>':'Enregistré dans ce navigateur uniquement'; }
   const bn=$('#fsBanner'); if(bn) bn.innerHTML=fsBannerHtml(); }
+document.addEventListener('submit',e=>{ if(e.target.dataset.srvform){ e.preventDefault(); const v=($('#srv_tok')?.value||'').trim(); if(v) srvLogin(v); } });
+window.addEventListener('focus',srvCheck); setInterval(srvCheck,30000);
 window.addEventListener('focus',fsCheckRemote); document.addEventListener('visibilitychange',()=>{ if(!document.hidden) fsCheckRemote(); }); setInterval(fsCheckRemote,60000);
 async function saveBlob(name,blob){
   if(DL){ try{ await DL.save({filename:name,data:blob}); toast('Fichier enregistré'); }catch(e){ if(e?.code!=='declined') toast('Téléchargement impossible ici ('+(e?.code||'erreur')+')'); } return; }
@@ -802,10 +836,13 @@ function renderTabs(){ renderLogo();
   $('#tabs').innerHTML=TABS.map(([k,l,n])=>`<button class="tab" data-a="tab" data-tab="${k}" aria-current="${UI.tab===k}">${n?`<span class="step">${n}</span>`:''}${l}${k==='controles'&&pend?`<span class="badge">${pend}</span>`:''}</button>`).join('');
 }
 /* Bandeau d'alerte quand le fichier n'est pas relié au dossier OneDrive (nouveau fichier téléchargé, autre poste, accès à réautoriser) */
-function fsBannerHtml(){ if(MODE!=='local'||FS.ok||!fsSupported()) return '';
+function fsBannerHtml(){ if(MODE!=='local'||SRV.ok) return '';
   const n=list('lots').length;
+  const login=`<form data-srvform="1" style="display:inline-flex;gap:6px;align-items:center"><input type="password" class="cell" id="srv_tok" placeholder="Mot de passe équipe" autocomplete="current-password" style="width:180px"><button class="btn pri sm" type="submit">Se connecter</button></form>`;
+  if(FS.ok) return `<div class="msg info" style="margin:12px 16px 0;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span>Relié au dossier <b>${esc(FS.dir.name)}</b>. Connecte aussi le <b>stockage partagé</b> pour que les collègues sans OneDrive synchronisé voient les données :</span>${login}</div>`;
+  if(!fsSupported()) return `<div class="msg ko" style="margin:12px 16px 0;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span><b>Données partagées :</b> entre le mot de passe équipe.</span>${login}</div>`;
   if(FS.need) return `<div class="msg warn" style="margin:12px 16px 0;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span>Le dossier <b>${esc(FS.dir?.name||'')}</b> est mémorisé mais le navigateur redemande ton accord. Tant que ce n'est pas fait, les saisies ne partent pas sur OneDrive.</span><button class="btn pri sm" data-a="fsreconnect">Autoriser l'accès au dossier</button></div>`;
-  return `<div class="msg ko" style="margin:12px 16px 0;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span><b>Ce fichier n'est pas relié au dossier OneDrive.</b> ${n?`Les ${n} apports affichés viennent de ce navigateur seulement`:'Aucune donnée dans ce navigateur pour ce fichier'} : relie le dossier <b>SUIVI GRENADE 2026</b> (celui qui contient <span class="mono">${FS_FILE}</span>) pour retrouver les données partagées et y enregistrer.</span><button class="btn pri sm" data-a="fsconnect">Relier le dossier SUIVI GRENADE 2026</button></div>`; }
+  return `<div class="msg ko" style="margin:12px 16px 0;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span><b>Pas connecté aux données partagées.</b> ${n?`Les ${n} apports affichés viennent de ce navigateur seulement.`:'Aucune donnée dans ce navigateur.'} Entre le <b>mot de passe équipe</b> :</span>${login}<span class="small muted">ou, si le dossier SUIVI GRENADE 2026 est synchronisé sur ce PC :</span><button class="btn sm" data-a="fsconnect">Relier le dossier OneDrive</button></div>`; }
 function render(){
   renderTabs(); { const bn=$('#fsBanner'); if(bn) bn.innerHTML=fsBannerHtml(); }
   const v=$('#view'), f={dash:vDash,lots:vLots,pressages:vPress,citernes:vCit,expeditions:vExp,pf:vPf,livraisons:vLiv,stock:vStock,trace:vTrace,controles:vCtrl,couts:vCouts,rdt:vRdt,ref:vRef}[UI.tab];
@@ -1384,8 +1421,8 @@ function pjEditor(r){
    ${modalState?.linkForm?`<div class="form" style="margin-top:10px"><div class="fld m"><label for="lk_name">Nom</label><input id="lk_name"></div><div class="fld m"><label for="lk_url">Lien (SharePoint, OneDrive…)</label><input id="lk_url" placeholder="https://"></div><div class="fld l"><div class="bar"><button class="btn sm pri" data-a="pjlinkok">Ajouter le lien</button><button class="btn sm" data-a="pjlinkno">Annuler</button></div></div></div>`:''}
    <div class="drop" id="drop" style="margin-top:10px">${MODE==='local'?(FS.ok?'Glissez des fichiers ici (tous formats) · enregistrés dans le dossier '+esc(FS.dir.name)+'/pieces_jointes':'Glissez des fichiers ici (tous formats) · conservés dans ce navigateur'):'Glissez des fichiers ici · PDF, images, CSV, texte (20 Mo max). Pour Excel / Word : ajoutez un lien.'}</div></div>`;
 }
-function pjHref(f){ return f.kind==='asset'?'/_blob/'+f.id:(f.kind==='idb'||f.kind==='fs')?'#':f.url; }
-function pjChip(f,i,ctrl){ return `<span class="pjc"><a href="${esc(pjHref(f))}" ${f.kind==='idb'||f.kind==='fs'?`data-a="pjopen" data-key="${esc(f.key||'')}" data-fs="${esc(f.path||'')}" data-name="${esc(f.name)}"`:'target="_blank" rel="noopener"'} title="${esc(f.kind==='fs'?f.path:f.name)}">${f.kind==='link'?'🔗 ':''}${esc(f.name)}</a>${f.ctrl&&!ctrl?`<span class="chip">${esc(f.ctrl)}</span>`:''}<button class="btn sm ghost" data-a="pjdel" data-i="${i}" aria-label="Retirer">✕</button></span>`; }
+function pjHref(f){ return f.kind==='asset'?'/_blob/'+f.id:(f.kind==='idb'||f.kind==='fs'||f.kind==='srv')?'#':f.url; }
+function pjChip(f,i,ctrl){ return `<span class="pjc"><a href="${esc(pjHref(f))}" ${f.kind==='idb'||f.kind==='fs'||f.kind==='srv'?`data-a="pjopen" data-key="${esc(f.key||'')}" data-fs="${esc(f.path||'')}" data-srv="${esc(f.srv||'')}" data-name="${esc(f.name)}"`:'target="_blank" rel="noopener"'} title="${esc(f.kind==='fs'?f.path:f.name)}">${f.kind==='link'?'🔗 ':''}${esc(f.name)}</a>${f.ctrl&&!ctrl?`<span class="chip">${esc(f.ctrl)}</span>`:''}<button class="btn sm ghost" data-a="pjdel" data-i="${i}" aria-label="Retirer">✕</button></span>`; }
 function ctrlPreview(col,r){
   const it=ctrlItems(col,r).filter(x=>!x.grp), s=ctrlSum(col,r);
   return `<div class="sec"><h3>Contrôles <span class="chip ok">${s.ok} OK</span>${s.warn?`<span class="chip warn">${s.warn} alerte(s)</span>`:''}${s.todo?`<span class="chip">${s.todo} à faire</span>`:''}${s.ko?`<span class="chip ko">${s.ko} NC</span>`:''}</h3>
@@ -1495,7 +1532,8 @@ async function addFiles(files){
   for(const f of files){
     const ext=(f.name.split('.').pop()||'').toLowerCase(), type=TYPES[ext];
     try{
-      if(!ASSETS&&MODE==='local'&&FS.ok){ const path=await fsWriteFile(archFolder(modalState.col,r),f.name,f); r.pj.push({kind:'fs',path,name:f.name,size:f.size,type:f.type,ctrl:pjCtrl||undefined,date:today()}); }
+      if(!ASSETS&&MODE==='local'&&FS.ok){ const path=await fsWriteFile(archFolder(modalState.col,r),f.name,f); let srv; if(SRV.ok){ try{ srv=await srvPutFile(srvPjPath(archFolder(modalState.col,r),f.name),f); }catch(_){ } } r.pj.push({kind:'fs',path,srv,name:f.name,size:f.size,type:f.type,ctrl:pjCtrl||undefined,date:today()}); }
+      else if(!ASSETS&&MODE==='local'&&SRV.ok){ toast('Envoi de '+f.name+'…',8000); const srv=await srvPutFile(srvPjPath(archFolder(modalState.col,r),f.name),f); r.pj.push({kind:'srv',srv,name:f.name,size:f.size,type:f.type,ctrl:pjCtrl||undefined,date:today()}); }
       else if(!ASSETS&&MODE==='local'&&window.indexedDB){ const key=uid(); await IDB.put(key,f); r.pj.push({kind:'idb',key,name:f.name,size:f.size,type:f.type,ctrl:pjCtrl||undefined,date:today()}); }
       else if(ASSETS&&type){ toast('Envoi de '+f.name+'…',8000); const res=await ASSETS.upload(f,{type}); r.pj.push({kind:'asset',id:res.id,name:f.name,size:f.size,type,ctrl:pjCtrl||undefined,date:today()}); }
       else if(!type){ toast(`${f.name} : format non accepté. Ajoutez un lien vers le fichier (SharePoint, OneDrive).`,5000); continue; }
@@ -1792,7 +1830,9 @@ document.addEventListener('click',async e=>{
     case 'fsreconnect': fsReconnect(); break;
     case 'fsdisconnect': fsDisconnect(); break;
     case 'pjopen': { e.preventDefault(); try{ let b;
-      if(t.dataset.fs){ if(!FS.ok) return toast('Connecte ou reconnecte le dossier partagé pour ouvrir ce fichier'); b=(await fsGetFile(t.dataset.fs)).file; }
+      if(t.dataset.fs&&FS.ok){ b=(await fsGetFile(t.dataset.fs)).file; }
+      else if(t.dataset.srv&&SRV.ok){ const r=await srvFetch(t.dataset.srv); if(!r.ok) return toast('Fichier introuvable sur le serveur'); const bl=await r.blob(); b=new Blob([bl],{type:r.headers.get('Content-Type')||bl.type}); }
+      else if(t.dataset.fs){ return toast(SRV.ok?'Ce fichier est seulement dans le dossier OneDrive de la personne qui l\'a ajouté (pas encore copié sur le serveur)':'Connecte le stockage partagé ou le dossier OneDrive pour ouvrir ce fichier',6000); }
       else b=await IDB.get(t.dataset.key);
       if(!b) return toast('Fichier introuvable'); const n=t.dataset.name||'fichier';
       if(/^(application\/pdf|image\/|text\/)/.test(b.type)){ const w=window.open(URL.createObjectURL(b),'_blank'); if(!w) saveBlob(n,b); } else saveBlob(n,b); }catch(_){ toast('Ouverture impossible'); } break; }
@@ -1811,6 +1851,7 @@ document.addEventListener('click',async e=>{
     case 'impsel': { const v=t.dataset.v; if(v==='none') modalState.rows.forEach(x=>x.act='skip'); else impBuild(); drawImport(); break; }
     case 'impgo': doImport(); break;
     case 'export': doExport(); break;
+    case 'srvout': srvLogout(); break;
     case 'explots': exportLots(); break;
     case 'lfreset': UI.lf={du:'',au:'',erp:'',st:''}; render(); break;
     case 'newtr': openEditor('livraisons'); modalState.r.flux='COOP'; modalState.r.client='STOCK COOP UNI-VERT'; modalState.r.destination='UNI-VERT'; redrawKeep(); break;
@@ -1890,7 +1931,7 @@ function migrateBeef(){ let n=0; list('lots').forEach(l=>{ if(!l.culture_manual&
 function setSync(st,txt){ $('#syncDot').className='dot '+st; $('#syncTxt').textContent=txt; }
 async function boot(){
   render();
-  if(!window.claude||!window.claude.use){ MODE='local'; loadLocal(); migrateBeef(); migrateAna(); migratePfWeights(); migrateLotsErp(); syncLabel(); render(); await fsInit(); return; }
+  if(!window.claude||!window.claude.use){ MODE='local'; loadLocal(); migrateBeef(); migrateAna(); migratePfWeights(); migrateLotsErp(); syncLabel(); render(); await fsInit(); await srvInit(); return; }
   const [db,assets,dl]=await Promise.all([claude.use('db'),claude.use('assets').catch(()=>null),claude.use('downloads').catch(()=>null)]);
   ASSETS=assets; DL=dl;
   if(!db){ MODE='local'; loadLocal(); migrateBeef(); migrateAna(); migratePfWeights(); migrateLotsErp(); syncLabel(); render(); return; }
