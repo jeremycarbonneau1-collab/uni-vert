@@ -280,17 +280,20 @@ const srvBase=()=>(location.origin===SRV_ORIGIN?'':SRV_ORIGIN)+'/api/';
 const srvUrl=path=>srvBase()+path.split('/').map(encodeURIComponent).join('/');
 async function srvFetch(path,opt={}){ return fetch(srvUrl(path),{...opt,cache:'no-store',headers:{...(opt.headers||{}),'X-Token':SRV.token}}); }
 async function srvGetData(){ const r=await srvFetch('data.json'); if(r.status===403) throw new Error('auth'); if(r.status===404) return {o:null,lm:''}; if(!r.ok) throw new Error('HTTP '+r.status); const t=await r.text(); return {o:t.trim()?JSON.parse(t):null,lm:srvVer(r)||''}; }
-async function srvPull(){ const {o,lm}=await srvGetData(); if(o){ mergeData(o); migrateLotsErp(); } SRV.lastMod=lm; SRV.ok=true; SRV.err='';
+/* Un navigateur neuf ne contient que le référentiel de départ (sans apports) : ses fiches ne doivent pas écraser les vraies données */
+const dataEmpty=o=>['lots','pressages','expeditions','pf','livraisons'].every(c=>!Object.keys(o?.[c]||{}).length);
+function absorbData(o){ if(!o) return; if(dataEmpty(o)&&!dataEmpty(S)) return; if(dataEmpty(S)&&!dataEmpty(o)){ COLS.concat('config').forEach(c=>{ S[c]=o[c]||{}; }); S._del=o._del||{}; ANA=null; } else mergeData(o); migrateLotsErp(); }
+async function srvPull(){ const {o,lm}=await srvGetData(); if(o) absorbData(o); SRV.lastMod=lm; SRV.ok=true; SRV.err='';
   try{ localStorage.setItem('g26_data',JSON.stringify(snapshotData())); }catch(_){ } await srvWrite(); schedule(); syncLabel(); srvSyncPj(); }
 function srvSchedule(){ if(!SRV.ok) return; clearTimeout(SRV.timer); SRV.timer=setTimeout(srvWrite,800); }
 async function srvWrite(){ if(!SRV.ok) return; if(SRV.busy){ srvSchedule(); return; } SRV.busy=true;
   try{ const h=await srvFetch('data.json',{method:'HEAD'}); const lm=srvVer(h)||'';
-    if(h.ok&&lm&&lm!==SRV.lastMod){ const {o}=await srvGetData(); if(o){ mergeData(o); migrateLotsErp(); try{ localStorage.setItem('g26_data',JSON.stringify(snapshotData())); }catch(_){ } schedule(); } }
+    if(h.ok&&lm&&lm!==SRV.lastMod){ const {o}=await srvGetData(); if(o){ absorbData(o); try{ localStorage.setItem('g26_data',JSON.stringify(snapshotData())); }catch(_){ } schedule(); } }
     const r=await srvFetch('data.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(snapshotData())}); if(!r.ok) throw new Error('HTTP '+r.status);
     const h2=await srvFetch('data.json',{method:'HEAD'}); SRV.lastMod=srvVer(h2)||''; SRV.err=''; }
   catch(e){ SRV.err=String(e?.message||e); toast('Enregistrement sur le serveur impossible ('+SRV.err+') : nouvel essai automatique.',6000); setTimeout(srvSchedule,15000); }
   SRV.busy=false; syncLabel(); }
-async function srvCheck(){ if(!SRV.ok||SRV.busy) return; try{ const h=await srvFetch('data.json',{method:'HEAD'}); const lm=srvVer(h)||''; if(h.ok&&lm&&lm!==SRV.lastMod){ const {o,lm:l2}=await srvGetData(); if(o){ mergeData(o); migrateLotsErp(); SRV.lastMod=l2; try{ localStorage.setItem('g26_data',JSON.stringify(snapshotData())); }catch(_){ } fsSchedule(); schedule(); toast('Données mises à jour depuis le serveur'); } } }catch(_){ } }
+async function srvCheck(){ if(!SRV.ok||SRV.busy) return; try{ const h=await srvFetch('data.json',{method:'HEAD'}); const lm=srvVer(h)||''; if(h.ok&&lm&&lm!==SRV.lastMod){ const {o,lm:l2}=await srvGetData(); if(o){ absorbData(o); SRV.lastMod=l2; try{ localStorage.setItem('g26_data',JSON.stringify(snapshotData())); }catch(_){ } fsSchedule(); schedule(); toast('Données mises à jour depuis le serveur'); } } }catch(_){ } }
 async function srvLogin(tok){ SRV.token=tok; try{ await srvPull(); try{ localStorage.setItem('g26_tok',tok); }catch(_){ } toast('Connecté au stockage partagé'); render(); return true; }
   catch(e){ SRV.ok=false; SRV.token=''; toast(String(e?.message)==='auth'?'Mot de passe équipe incorrect':'Serveur injoignable ('+(e?.message||'')+')',6000); render(); return false; } }
 function srvLogout(){ SRV.ok=false; SRV.token=''; try{ localStorage.removeItem('g26_tok'); }catch(_){ } syncLabel(); render(); }
@@ -317,7 +320,7 @@ function fsSchedule(){ if(!FS.ok) return; clearTimeout(FS.timer); FS.timer=setTi
 async function fsWrite(){
   if(!FS.ok||FS.busy){ if(FS.busy) fsSchedule(); return; } FS.busy=true;
   try{ const fh=await FS.dir.getFileHandle(FS_FILE,{create:true}); const cur=await fh.getFile();
-    if(FS.lastMod&&cur.size&&cur.lastModified>FS.lastMod+500){ try{ mergeData(JSON.parse(await cur.text())); migrateLotsErp(); try{ localStorage.setItem('g26_data',JSON.stringify(snapshotData())); }catch(_){ } schedule(); }catch(_){ } }
+    if(FS.lastMod&&cur.size&&cur.lastModified>FS.lastMod+500){ try{ absorbData(JSON.parse(await cur.text())); try{ localStorage.setItem('g26_data',JSON.stringify(snapshotData())); }catch(_){ } schedule(); }catch(_){ } }
     const w=await fh.createWritable(); await w.write(JSON.stringify(snapshotData())); await w.close();
     FS.lastMod=(await fh.getFile()).lastModified; syncLabel();
   }catch(e){ FS.ok=false; FS.need=true; syncLabel(); toast('Écriture impossible dans le dossier ('+(e?.name||'')+' '+(e?.message||'')+') : reconnecte-le (bouton en haut à droite).',9000); }
@@ -377,13 +380,13 @@ async function fsReorg(silent){
 }
 async function fsPull(){
   const fh=await FS.dir.getFileHandle(FS_FILE).catch(()=>null);
-  if(fh){ const f=await fh.getFile(); if(f.size){ try{ mergeData(JSON.parse(await f.text())); migrateLotsErp(); }catch(_){ toast('Fichier de données illisible dans le dossier'); } } FS.lastMod=f.lastModified; }
+  if(fh){ const f=await fh.getFile(); if(f.size){ try{ absorbData(JSON.parse(await f.text())); }catch(_){ toast('Fichier de données illisible dans le dossier'); } } FS.lastMod=f.lastModified; }
   FS.ok=true; FS.need=false; try{ localStorage.setItem('g26_data',JSON.stringify(snapshotData())); }catch(_){ }
   for(const t of ARCH_TOP){ try{ await FS.dir.getDirectoryHandle(t,{create:true}); }catch(_){ } }
   try{ await fsEnsureAll(); }catch(_){ }
   await fsWrite(); schedule(); syncLabel();
 }
-async function fsCheckRemote(){ if(!FS.ok||FS.busy) return; try{ const fh=await FS.dir.getFileHandle(FS_FILE); const f=await fh.getFile(); if(f.lastModified>FS.lastMod+500){ mergeData(JSON.parse(await f.text())); migrateLotsErp(); FS.lastMod=f.lastModified; srvSchedule(); try{ localStorage.setItem('g26_data',JSON.stringify(snapshotData())); }catch(_){ } schedule(); toast('Données mises à jour depuis le dossier partagé'); } }catch(_){ } }
+async function fsCheckRemote(){ if(!FS.ok||FS.busy) return; try{ const fh=await FS.dir.getFileHandle(FS_FILE); const f=await fh.getFile(); if(f.lastModified>FS.lastMod+500){ absorbData(JSON.parse(await f.text())); FS.lastMod=f.lastModified; srvSchedule(); try{ localStorage.setItem('g26_data',JSON.stringify(snapshotData())); }catch(_){ } schedule(); toast('Données mises à jour depuis le dossier partagé'); } }catch(_){ } }
 async function fsInit(){
   if(!fsSupported()) return; try{ const h=await IDB.get('dir','h'); if(!h) return; FS.dir=h;
     const p=await h.queryPermission({mode:'readwrite'}); if(p==='granted') await fsPull(); else { FS.need=true; syncLabel(); } }catch(_){ }
