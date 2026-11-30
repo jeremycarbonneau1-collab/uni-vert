@@ -1042,13 +1042,25 @@ function compo(c){ // composition amont d'une citerne
 function vTrace(){
   const q=up(UI.traceQ).trim(); let res='';
   if(q){
-    const lots=list('lots').filter(l=>[l.id,l.bon,l.lot_frulog,l.lot_ell].some(v=>up(v).includes(q)));
+    /* Recherche par producteur : nom, société, code apporteur ERP ou nom fournisseur ELL */
+    const prods=q.length>=3?list('producteurs').filter(p=>[p.nom,p.societe,p.code_erp,p.code_ell,prodName(p)].some(v=>up(v).includes(q))):[];
+    const pids=new Set(prods.map(p=>p.id));
+    const lots=list('lots').filter(l=>[l.id,l.bon,l.lot_frulog,l.lot_ell].some(v=>up(v).includes(q))||pids.has(l.producteurId)).sort((a,b)=>String(a.date||'').localeCompare(b.date||''));
     const press=list('pressages').filter(p=>up(p.bl).includes(q));
     const cits=list('citernes').filter(c=>up(c.lot_jus).includes(q)||up(c.numero).includes(q)||up(c.plombs).includes(q));
     const exps=list('expeditions').filter(e=>up(e.bl).includes(q)||up(e.lot_jus).includes(q));
     const pfs=list('pf').filter(f=>up(f.lot).includes(q)||up(f.apport_erp).includes(q)||pfPals(f).some(p=>up(p.t).includes(q))||livLines(f.id).some(x=>up(x.d.bl).includes(q)||up(x.d.client)===q||liTickets(x.li).some(t=>up(t).includes(q))));
     const up_=c=>{ const k=compo(c); return `<div class="sec"><h3>Remontée amont · ${esc(citName(c))}</h3>${tbl([['Origine'],['Kg','n'],['Part','n']],k.rows.map(([n,v])=>`<tr><td>${esc(n)}</td><td class="n">${fmt(v)}</td><td class="n">${pct(k.t?v/k.t:0)}</td></tr>`),'','Aucun lot affecté')}<p class="small muted">Lots : ${k.lots.map(x=>esc(x.li.lotId)+' ('+fmt(num(x.li.kg))+' kg, BL '+esc(x.p.bl||'?')+')').join(' · ')||'—'}</p></div>`; };
     const blocks=[];
+    prods.forEach(p=>{ const pl=list('lots').filter(l=>l.producteurId===p.id).sort((a,b)=>String(a.date||'').localeCompare(b.date||''));
+      const rows=pl.map(l=>{ const al=allocs(l.id); return `<tr><td class="mono">${esc(l.id)}<div class="small">${lotNums(l)}</div></td><td>${dfr(l.date)}</td><td>${esc(varLabel(l))}</td><td class="n">${fmt(num(l.nb_palox))}</td><td class="n">${fmt(lotKg(l))}</td><td class="small">${al.map(x=>'BL '+esc(String(x.p.bl||'?').trim())+' ('+fmt(num(x.li.kg))+' kg)').join('<br>')||'<span class="muted">à la coop</span>'}</td><td class="small">${[...new Set(al.filter(x=>x.li.citerneId).map(x=>{ const c=S.citernes[x.li.citerneId]; return esc(citName(c))+(c?.lot_jus?' · lot '+esc(c.lot_jus):''); }))].join('<br>')||'–'}</td><td><span class="chip ${lotStatut(l)[1]}">${lotStatut(l)[0]}</span></td></tr>`; });
+      const cits=[...new Set(pl.flatMap(l=>allocs(l.id).map(x=>x.li.citerneId).filter(Boolean)))].map(id=>S.citernes[id]).filter(Boolean);
+      const pfp=list('pf').filter(f=>(f.conso||[]).some(x=>x.producteurId===p.id&&num(x.kg)>0)||(!(f.conso||[]).length&&cits.some(c=>S.expeditions[f.expeditionId]?.citerneId===c.id)));
+      const kgP=pl.reduce((a,l)=>a+lotKg(l),0), kgJ=list('pf').reduce((a,f)=>a+(f.conso||[]).filter(x=>x.producteurId===p.id).reduce((b,x)=>b+num(x.kg),0),0);
+      blocks.push(`<div class="sec"><h3>Producteur · ${esc(prodName(p))}${p.adherent?' <span class="chip">ADH</span>':''} <span class="chip">${esc(prodCode(p)||'sans code')}</span><span class="chip acc">${pl.length} apport(s) · ${fmt(kgP)} kg</span></h3>
+        <p class="small">${[p.societe?esc(p.societe):'',p.code_ell?'nom ELL : '+esc(p.code_ell):'','citerne(s) : '+(cits.map(c=>esc(citName(c))).join(', ')||'aucune'),kgJ?`jus consommé chez JDS (déclaratif) : <b>${fmt(kgJ)} kg</b>`:''].filter(Boolean).join(' · ')}</p>
+        ${tbl([['Lot'],['Date'],['Variété'],['Palox','n'],['Kg','n'],['BL GRENATITUDE'],['Citerne · lot jus'],['Statut']],rows,`<tr><td colspan="3">${pl.length} apport(s)</td><td class="n">${fmt(pl.reduce((a,l)=>a+num(l.nb_palox),0))}</td><td class="n">${fmt(kgP)}</td><td colspan="3"></td></tr>`,'Aucun apport')}
+        ${pfp.length?`<p class="small" style="margin-top:8px">Produits finis contenant son jus : ${pfp.map(f=>`<b>${esc(f.lot||'?')}</b> (${esc(PF_TYPES[f.type]||'')}${cultChip(f)}, ${esc(f.client_final||'')})`).join(' · ')}</p>`:''}</div>`); });
     lots.forEach(l=>blocks.push(`<div class="sec"><h3>Descente aval · lot ${esc(l.id)}</h3><div class="chain">${traceLot(l)}</div></div>`));
     press.forEach(p=>blocks.push(`<div class="sec"><h3>BL pressage ${esc(p.bl)}</h3><div class="chain">${(p.lignes||[]).map(li=>S.lots[li.lotId]?traceLot(S.lots[li.lotId]):'').join('')}</div></div>`));
     cits.forEach(c=>{ blocks.push(up_(c)); blocks.push(`<div class="sec"><h3>Descente aval · ${esc(citName(c))}</h3><div class="chain">${traceCit(c)}</div></div>`); });
@@ -1056,12 +1068,12 @@ function vTrace(){
     pfs.forEach(f=>{ const e=S.expeditions[f.expeditionId], c=e&&S.citernes[e.citerneId]; blocks.push(`<div class="sec"><h3>Produit fini ${esc(f.lot)} · ${esc(f.client_final||'')}</h3><p class="small">Expédition BL ${esc(e?.bl||'?')} · Citerne ${esc(citName(c))} · lot jus ${esc(c?.lot_jus||'?')}</p><p class="small">N° apport ERP : <b>${esc(f.apport_erp||'—')}</b> · produit : ${fmt(pfNb(f))} ${pfUnit(f,pfNb(f))} · mouvements : ${livLines(f.id).map(x=>'BL '+esc(x.d.bl||'?')+' du '+dfr(x.d.date)+(livTr(x.d)?' JDS → stock coop':(livOrig(x.d)==='COOP'?' coop → ':' → ')+esc(x.d.client||'?'))+(x.d.destination?' ('+esc(x.d.destination)+')':'')+' : '+fmt(num(x.li.nb))+(liTickets(x.li).length?' [palettes '+liTickets(x.li).map(esc).join(', ')+']':'')).join(' · ')||'rien'} · <b>stock JDS : ${fmt(pfStockAt(f,'JDS'))} · coop : ${fmt(pfStockAt(f,'COOP'))}</b>${pfPals(f).length?' · palettes chez JDS : '+(pfPalStock(f).map(p=>esc(p.t)).join(', ')||'aucune'):''}</p></div>`); if(c) blocks.push(up_(c)); });
     res=blocks.length?blocks.join(''):`<div class="msg info">Aucun résultat pour « ${esc(UI.traceQ)} ».</div>`;
   }
-  const reg=[]; list('pressages').forEach(p=>(p.lignes||[]).forEach(li=>{ const l=S.lots[li.lotId], c=S.citernes[li.citerneId]; const ex=c?expOf(c.id):[];
+  const reg=[], qq=up(UI.traceQ).trim(); list('pressages').forEach(p=>(p.lignes||[]).forEach(li=>{ const l=S.lots[li.lotId], c=S.citernes[li.citerneId]; const ex=c?expOf(c.id):[]; const pr=prodOf(l); if(qq&&![li.lotId,p.bl,c?.lot_jus,citName(c),prodName(pr),pr?.societe,pr?.code_erp,pr?.code_ell].some(v=>up(v).includes(qq))) return;
     reg.push(`<tr><td class="mono">${esc(li.lotId)}</td><td>${esc(prodName(prodOf(l)))}</td><td>${esc(varLabel(l))}</td><td class="n">${fmt(num(li.kg))}</td><td class="mono">${esc(p.bl||'')}</td><td>${c?esc(citName(c)):'<span class="chip warn">En attente</span>'}</td><td class="mono">${esc(c?.lot_jus||'')}</td><td>${dfr(c?.ddm)}</td><td class="small">${ex.map(e=>esc(e.bl||'?')+' → '+esc(e.destinataire||'')).join('<br>')}</td><td class="small">${ex.flatMap(e=>pfOf(e.id)).map(f=>esc(f.lot||'?')+' '+esc(f.client_final||'')).join('<br>')}</td></tr>`); }));
-  return `<div class="bar"><div><h2>Traçabilité</h2><p class="lede">Cherchez un n° de lot d'apport, de BL, de lot jus, de plomb ou de produit fini pour voir le devenir (aval) et la composition (amont).</p></div></div>
-   <div class="bar"><input class="q" id="traceq" data-trace="1" type="search" style="width:360px" placeholder="Ex. GRWON-62760, 226737, L26-C1, n° de ticket palette…" value="${esc(UI.traceQ)}"></div>
+  return `<div class="bar"><div><h2>Traçabilité</h2><p class="lede">Cherchez un producteur (nom, société, code ERP), un n° de lot d'apport, de BL, de lot jus, de plomb ou de produit fini pour voir le devenir (aval) et la composition (amont).</p></div></div>
+   <div class="bar"><input class="q" id="traceq" data-trace="1" type="search" style="width:360px" placeholder="Ex. GRWON-62760, 226737, L26-C1, ticket palette, SALEILLES, FBAMPROD…" value="${esc(UI.traceQ)}" list="dlTraceProd"><datalist id="dlTraceProd">${list('producteurs').map(p=>`<option value="${esc(prodName(p))}">`).join('')}</datalist></div>
    ${res}
-   <div class="bar"><h2>Registre complet</h2></div>
+   <div class="bar"><h2>${UI.traceQ.trim()?'Registre filtré':'Registre complet'}</h2></div>
    ${tbl([['Lot apport'],['Apporteur'],['Variété'],['Kg','n'],['BL livraison'],['Citerne'],['Lot jus'],['DDM'],['Expédition(s)'],['Produit(s) fini(s)']],reg,'','<b>Registre vide</b>Il se remplit dès le premier BL de pressage.')}`;
 }
 
