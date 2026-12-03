@@ -411,7 +411,7 @@ async function saveBlob(name,blob){
   if(DL){ try{ await DL.save({filename:name,data:blob}); toast('Fichier enregistré'); }catch(e){ if(e?.code!=='declined') toast('Téléchargement impossible ici ('+(e?.code||'erreur')+')'); } return; }
   const u=URL.createObjectURL(blob), a=document.createElement('a'); a.href=u; a.download=name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(u),4000); }
 function strip(o){ const r=clone(o); delete r.id; return r; }
-async function save(col,rec){ ANA=null; if(col==='lots'){ ellFix(rec); codeFix(rec); }
+async function save(col,rec){ ANA=null; if(col==='lots'){ ellFix(rec); codeFix(rec); } if(col==='pressages') pressAuto(rec);
   rec.updatedAt=new Date().toISOString(); if(!rec.createdAt) rec.createdAt=rec.updatedAt;
   S[col][rec.id]=clone(rec);
   if(MODE==='db'){ try{ await DB.collection(col).doc(rec.id).set(strip(rec)); }catch(e){ dbErr(e); throw e; } }
@@ -1929,7 +1929,13 @@ $('#filePj').addEventListener('change',e=>{ const fs=[...e.target.files]; e.targ
 /* ============ Démarrage ============ */
 const cultureAuto=pid=>S.producteurs[pid]?.adherent?'BEEF':'BIO';
 const REFACT_ANA_2026=[['P-FABRE-DAVID','FDUGARET','1162','2026-09-14'],['P-THOMASSIN-MARC','FMTPRODUCTION','1163','2026-09-14'],['P-BAUME-YOANN---LACOUR-AURELIE','FPOPAYE','1164','2026-09-14'],['P-DALONIS-SEBASTIEN','FMANJOLIVE','1165','2026-09-14'],['P-DUMAS-FABIEN','FCHENESVERTS','1166','2026-09-14'],['P-JAUBERT-SEVERIN','FADRETDEPROV','1167','2026-09-14'],['P-CANTONI-JEROME','FLACANTONADE','1168','2026-09-14'],['P-BAMEULE-MATTHIEU---ALEXANDRE','FBAMPROD','1169','2026-09-14'],['P-JOUVE-YVAN-ET-CONCEPCION','FBEAUCHAMP','1170','2026-09-14'],['P-DEBROSSE-ARNAUD','FDEBROSSE ARN','1171','2026-09-14'],['P-OUVIER-VINCENT','FTERREOUVIER','1172','2026-09-14'],['P-PEREIRA-RIOS-DOMINIQUE','FFERMEDUPELIC','1173','2026-09-21'],['P-FESCHET-WILSON','FFESCHETWILSO','1174','2026-09-21'],['P-BELLIER-JEREMY','FGRANIERE','1175','2026-09-21'],['P-RINALDI-STEPHANE','FRINALDISTEPH','1176','2026-09-21'],['P-BONNET-SYLVAIN','FBONNETSYLVAI','1177','2026-09-21'],['P-CARTIER-PIERRE','FCARTIERPIERR','1178','2026-09-21']];
-function migrateLotsErp(){ let n=migrateCodes(); const now=new Date().toISOString(); list('lots').forEach(l=>{ if(!l.src){ l.src=isEllNum(l.bon)?'ELL':'FRULOG'; if(l.src==='FRULOG'&&!l.lot_frulog) l.lot_frulog=l.bon||''; l.updatedAt=now; n++; } if(ellFix(l)){ l.updatedAt=now; n++; } }); if(n) persistLocal(); return n; }
+/* Pressage GRENATITUDE : chaque BL porte une ligne « Pressage » = kg du BL × tarif (paramètre pressage_kg). La quantité suit les kg du BL ; un tarif modifié à la main est conservé. */
+function pressAuto(p){ if(!p) return false; const kg=Math.round(pKg(p)*100)/100; if(!(kg>0)) return false; p.couts=p.couts||[];
+  let x=p.couts.find(c=>c.std==='press'); const tarif=num(P().pressage_kg);
+  if(!x){ if(p.couts.some(c=>c.cat==='Pressage')) return false; p.couts.push({std:'press',lib:'Pressage GRENATITUDE',cat:'Pressage',qte:kg,pu:tarif,montant:+(kg*tarif).toFixed(2)}); return true; }
+  let ch=false; if(Math.abs(num(x.qte)-kg)>0.01){ x.qte=kg; ch=true; } if(x.pu===''||x.pu==null){ x.pu=tarif; ch=true; } if(ch) x.montant=+(num(x.qte)*num(x.pu)).toFixed(2); return ch; }
+function migratePress(){ let n=0; const now=new Date().toISOString(); list('pressages').forEach(p=>{ if(pressAuto(p)){ p.updatedAt=now; n++; } }); return n; }
+function migrateLotsErp(){ let n=migrateCodes()+migratePress(); const now=new Date().toISOString(); list('lots').forEach(l=>{ if(!l.src){ l.src=isEllNum(l.bon)?'ELL':'FRULOG'; if(l.src==='FRULOG'&&!l.lot_frulog) l.lot_frulog=l.bon||''; l.updatedAt=now; n++; } if(ellFix(l)){ l.updatedAt=now; n++; } }); if(n) persistLocal(); return n; }
 /* Règle : tout n° de bon / lot qui commence par 260 est un bon ELL (Ellipson) */
 function ellFix(l){ let ch=false; const b=String(l.bon||'').trim();
   if(isEllNum(b)&&l.src!=='ELL'){ l.src='ELL'; ch=true; }
