@@ -492,12 +492,12 @@ const expKg=e=>num(e?.kg)||num(e?.litres)*expDens(e);
 /* Réception JDS et consommation de jus par producteur (déclaratifs JUS DU SOLEIL) */
 const expRecu=e=>num(e?.kg_recu);
 const pfConso=f=>(f?.conso||[]).reduce((a,x)=>a+num(x.kg),0);
-const expConso=eid=>pfOf(eid).reduce((a,f)=>a+pfKgJus(f),0);
+const expConso=eid=>pfOf(eid).reduce((a,f)=>a+pfKgJus(f)*pfShare(f,eid),0);
 /* Culture du jus d'un produit fini : tous les producteurs adhérents = BEEF, sinon BIO.
    Producteurs = déclaratif JDS (kg consommés par producteur) s'il existe, sinon composition de la citerne d'origine. */
 function pfCulture(f){ const conso=(f?.conso||[]).filter(x=>x.producteurId&&num(x.kg)>0); let pids=[], src='';
   if(conso.length){ pids=[...new Set(conso.map(x=>x.producteurId))]; src='déclaratif JDS'; }
-  else { const e=S.expeditions[f?.expeditionId]; if(e){ pids=Object.keys(citProdShares(e.citerneId).m).filter(k=>k!=='?'); src='composition de la citerne'; } }
+  else { const ex=pfExps(f); if(ex.length){ pids=[...new Set(ex.flatMap(e=>Object.keys(citProdShares(e.citerneId).m)))].filter(k=>k!=='?'); src=ex.length>1?'composition des citernes':'composition de la citerne'; } }
   if(!pids.length) return {cult:'',src:'',pids,non:[]};
   const non=pids.filter(pid=>!S.producteurs[pid]?.adherent);
   return {cult:non.length?'BIO':'BEEF',src,pids,non}; }
@@ -513,9 +513,18 @@ const citPart=c=>{ if(c.quote_part!==''&&c.quote_part!=null) return num(c.quote_
 const citLAdh=c=>citL(c)*citPart(c);
 const expOf=cid=>list('expeditions').filter(e=>e.citerneId===cid);
 const citSorties=cid=>expOf(cid).reduce((a,e)=>a+num(e.litres),0);
-const pfOf=eid=>list('pf').filter(f=>f.expeditionId===eid);
+/* Un produit fini peut venir de plusieurs expéditions (citernes assemblées en une seule production chez JDS).
+   Part du jus prise sur chaque BL : kg saisis par BL (f.split) sinon prorata des kg reçus / expédiés. */
+const pfExpIds=f=>[...new Set([f?.expeditionId,...(f?.expeditionIds||[])].filter(id=>id&&S.expeditions[id]))];
+const pfExps=f=>pfExpIds(f).map(id=>S.expeditions[id]);
+function pfShare(f,eid){ const ids=pfExpIds(f); if(!ids.includes(eid)) return 0; if(ids.length===1) return 1;
+  const sp=f.split||{}; if(ids.every(id=>num(sp[id])>0)){ const t=ids.reduce((a,id)=>a+num(sp[id]),0); return num(sp[eid])/t; }
+  const w=id=>{ const e=S.expeditions[id]; return expRecu(e)||expKg(e)||0; }, t=ids.reduce((a,id)=>a+w(id),0); return t?w(eid)/t:1/ids.length; }
+const pfOf=eid=>list('pf').filter(f=>pfExpIds(f).includes(eid));
+function pfProdShares(f){ const m={}; pfExps(f).forEach(e=>{ const sh=citProdShares(e.citerneId), w=pfShare(f,e.id); if(!sh.t) return; Object.entries(sh.m).forEach(([pid,k])=>m[pid]=(m[pid]||0)+w*k/sh.t); }); return {m,t:Object.values(m).reduce((a,b)=>a+b,0)}; }
+const pfExpLabel=f=>pfExps(f).map(e=>'BL '+(e.bl||'?')+' · '+citName(S.citernes[e.citerneId])).join(' + ');
 const isFut=f=>String(f.type||'').startsWith('FUT');
-function pfDens(f){ return expDens(S.expeditions[f?.expeditionId]); }
+function pfDens(f){ const ex=pfExps(f); if(ex.length<2) return expDens(ex[0]||S.expeditions[f?.expeditionId]); return ex.reduce((a,e)=>a+pfShare(f,e.id)*expDens(e),0); }
 function pfOutL(f){ const p=P(); return isFut(f)? pfKgFuts(f)/pfDens(f) : num(f.nb_bt)*p.bt_L; }
 /* Kg de jus utilisés (unité JDS) : saisi > détail par producteur > litres × densité ; litres déduits du kg */
 const pfKgJus=f=>num(f?.kg_jus)||pfConso(f)||num(f?.litres_jus)*pfDens(f);
@@ -612,10 +621,10 @@ function margeView(){ const R=margeRows(); if(!R.length) return '';
    <div style="margin-top:10px">${tbl([['Type'],['Référence'],['Date'],['Client'],['Quantité','n'],['Kg','n'],['Prix','n'],['CA','n'],['Coût de revient','n'],['Marge','n'],['%','n']],tr)}</div>
    <p class="small muted">Coût de revient = coût amont de la citerne au litre (matière, frais fixes, analyses, pressage, citerne) + transport et coûts de l'expédition + coûts du produit fini + coûts de la livraison (transport client, réparti au poids). Sans prix saisi sur la livraison, le tarif du lot est repris (« tarif »). * amont citerne non compté (litres de la citerne non renseignés).</p></div>`; }
 /* Coût de revient du produit fini : amont citerne (matière, frais fixes, analyses, pressage, citerne) au litre + transport vers JDS au prorata + coûts du PF */
-function pfCR(f){ const e=S.expeditions[f?.expeditionId], c=e?S.citernes[e.citerneId]:null; let up=0, upOk=false;
+function pfCR(f){ const exps=pfExps(f); let up=0, upOk=exps.length>0;
   const Lj=pfLJus(f)||pfOutL(f), kj=pfKgJus(f)||pfKgOut(f); /* sans kg de jus déclarés : on prend le volume conditionné */
-  if(c&&citL(c)){ up=citCostL(c)*Lj; upOk=true; }
-  const ex=e?sumCouts(e)*kj/(expKg(e)||kj||1):0, trc=f.id?livLines(f.id).filter(x=>livTr(x.d)).reduce((a,{d,li})=>{ const dk=(d.lignes||[]).reduce((b,l)=>b+livKg(l),0)||1; return a+sumCouts(d)*livKg(li)/dk; },0):0, own=sumCouts(f)+trc, tot=up+ex+own, kg=pfKgOut(f), n=pfNb(f);
+  let ex=0; exps.forEach(e=>{ const w=pfShare(f,e.id), c=S.citernes[e.citerneId]; if(c&&citL(c)) up+=citCostL(c)*Lj*w; else upOk=false; ex+=sumCouts(e)*kj*w/(expKg(e)||kj*w||1); });
+  const trc=f.id?livLines(f.id).filter(x=>livTr(x.d)).reduce((a,{d,li})=>{ const dk=(d.lignes||[]).reduce((b,l)=>b+livKg(l),0)||1; return a+sumCouts(d)*livKg(li)/dk; },0):0, own=sumCouts(f)+trc, tot=up+ex+own, kg=pfKgOut(f), n=pfNb(f);
   return {up,ex,own,tot,upOk,kg:kg?tot/kg:NaN,unit:n?tot/n:NaN,L:pfOutL(f)?tot/pfOutL(f):NaN}; }
 function pfPrixRef(f){ const t=up(f.client_final); if(!t) return null;
   const prev=list('pf').filter(x=>x.id!==f.id&&up(x.client_final)===t&&isFut(x)===isFut(f)&&num(x.prix_vente)>0).sort((a,b)=>String(b.date||'').localeCompare(a.date||''))[0];
@@ -659,7 +668,7 @@ function citPL(c){
     const pk=pKg(p)||1; (p.couts||[]).forEach(x=>{ const v=lineAmt(x)*k/pk; if(x.cat==='Pressage') r.press+=v; else r.trp+=v; });
   });
   r.cit=sumCouts(c)*part;
-  expOf(c.id).forEach(e=>{ r.exp+=sumCouts(e)*part; r.ca+=expCA(e)*part; pfOf(e.id).forEach(f=>{ r.pf+=sumCouts(f)*part; r.ca+=pfCA(f)*part; }); });
+  expOf(c.id).forEach(e=>{ r.exp+=sumCouts(e)*part; r.ca+=expCA(e)*part; pfOf(e.id).forEach(f=>{ const w=pfShare(f,e.id); r.pf+=sumCouts(f)*part*w; r.ca+=pfCA(f)*part*w; }); });
   r.tot=r.mat+r.ff+r.an+r.press+r.trp+r.cit+r.exp+r.pf; r.marge=r.ca-r.tot; r.part=part; r.lAdh=citLAdh(c); r.cL=r.lAdh?(r.mat+r.ff+r.an+r.press+r.trp+r.cit)/r.lAdh:NaN;
   return r;
 }
@@ -812,7 +821,7 @@ const CTRL={
     return out;
   },
   pf(f){
-    const out=[], e=S.expeditions[f.expeditionId], t=up(f.client_final), fut=isFut(f), rd=pfRdt(f);
+    const out=[], e=pfExps(f)[0], t=up(f.client_final), fut=isFut(f), rd=pfRdt(f);
     out.push(A('lot','Lot et DDM du jus', f.lot&&f.ddm?'ok':'ko', (f.lot||'lot ?')+' · '+(f.ddm?'DDM '+dfr(f.ddm):'DDM ?')));
     if(!e) out.push(A('exp','Expédition d\'origine','ko','Non renseignée'));
     { const c=pfCulture(f), cc=clientCult(f.client_final);
@@ -909,7 +918,7 @@ function vDash(){
     <div class="bar"><h2>Citernes</h2><button class="btn" data-a="new" data-col="citernes">+ Citerne</button></div>${tanks}`;
 }
 function realiseClient(nom){ const n=up(nom).split(/\s+PAR\s+/)[0].trim(); if(!n) return 0; const via=up(nom).split(/\s+PAR\s+/)[1];
-  let r=0; list('pf').forEach(f=>{ const cf=up(f.client_final); if(cf.includes(n)){ if(via){ const e=S.expeditions[f.expeditionId]; if(!e||!up(e.destinataire).includes(via.trim())) return; } r+=pfOutL(f);} });
+  let r=0; list('pf').forEach(f=>{ const cf=up(f.client_final); if(cf.includes(n)){ if(via){ if(!pfExps(f).some(e=>up(e.destinataire).includes(via.trim()))) return; } r+=pfOutL(f);} });
   list('expeditions').forEach(e=>{ if(e.type==='VENTE'&&(up(e.client_final).includes(n)||up(e.destinataire).includes(n))){ if(via && !(up(e.destinataire).includes(via.trim())||up(e.client_final).includes(via.trim()))) return; r+=num(e.litres);} });
   return r; }
 function tankCard(c){
@@ -1006,7 +1015,7 @@ function vExp(){
 /* --- 5. Produits finis --- */
 function vPf(){
   const rows=list('pf').filter(f=>match('pf',f.lot,f.client_final,PF_TYPES[f.type])).sort((a,b)=>String(b.date||'').localeCompare(a.date||''));
-  const tr=rows.map(f=>{ const e=S.expeditions[f.expeditionId], rd=pfRdt(f); return `<tr class="click" data-a="edit" data-col="pf" data-id="${esc(f.id)}"><td class="mono">${esc(f.lot||'—')}</td><td>${dfr(f.date)}</td><td>${esc(PF_TYPES[f.type]||'')}${cultChip(f)}</td><td>${esc(f.client_final||'')}</td><td>${e?'BL '+esc(e.bl||'?')+' · '+esc(citName(S.citernes[e.citerneId])):'—'}</td><td>${dfr(f.ddm)}</td><td class="n">${fmt(pfKgJus(f))}</td><td class="n">${isFut(f)?fmt(num(f.nb_futs))+' fûts':fmt(num(f.nb_bt))+' bt'}</td><td class="n">${isFut(f)?fmt(pfKgFuts(f))+' kg':''}</td><td class="n">${isFinite(rd)?pct(rd):'–'}</td><td class="n">${eur(sumCouts(f))}</td><td class="n">${fmt(pfStock(f))} ${pfUnit(f,pfStock(f))}</td><td class="n">${pfPrix(f)?fmt(pfPrix(f).pv,2)+' '+esc(pfU(f)):'<span class="muted">–</span>'}</td><td class="n">${eur(pfCA(f))}</td><td>${ctrlChip('pf',f)} ${pjCount(f)}</td></tr>`; });
+  const tr=rows.map(f=>{ const e=pfExps(f)[0], rd=pfRdt(f); return `<tr class="click" data-a="edit" data-col="pf" data-id="${esc(f.id)}"><td class="mono">${esc(f.lot||'—')}</td><td>${dfr(f.date)}</td><td>${esc(PF_TYPES[f.type]||'')}${cultChip(f)}</td><td>${esc(f.client_final||'')}</td><td>${e?esc(pfExpLabel(f)).replace(/ \+ /g,'<br>+ '):'—'}</td><td>${dfr(f.ddm)}</td><td class="n">${fmt(pfKgJus(f))}</td><td class="n">${isFut(f)?fmt(num(f.nb_futs))+' fûts':fmt(num(f.nb_bt))+' bt'}</td><td class="n">${isFut(f)?fmt(pfKgFuts(f))+' kg':''}</td><td class="n">${isFinite(rd)?pct(rd):'–'}</td><td class="n">${eur(sumCouts(f))}</td><td class="n">${fmt(pfStock(f))} ${pfUnit(f,pfStock(f))}</td><td class="n">${pfPrix(f)?fmt(pfPrix(f).pv,2)+' '+esc(pfU(f)):'<span class="muted">–</span>'}</td><td class="n">${eur(pfCA(f))}</td><td>${ctrlChip('pf',f)} ${pjCount(f)}</td></tr>`; });
   return `<div class="bar"><div><h2>5 · Produits finis</h2><p class="lede">Retour du prestataire : fûts aseptiques (avec ou sans rondelles) ou bouteilles 75 cl, avec lot, DDM et rendement.</p></div>${searchBox('pf')}<button class="btn pri" data-a="new" data-col="pf">+ Produit fini</button></div>
   ${tbl([['Lot PF'],['Date'],['Type'],['Client final'],['Expédition'],['DDM'],['Kg jus','n'],['Quantité','n'],['Poids','n'],['Rdt','n'],['Coûts','n'],['Stock JDS + coop','n'],['Tarif','n'],['CA livré','n'],['Contrôles']],tr,'','<b>Aucun produit fini</b>Saisissez le retour de JDS (fûts ou bouteilles).')}`;
 }
@@ -1160,7 +1169,7 @@ function vTrace(){
     prods.forEach(p=>{ const pl=list('lots').filter(l=>l.producteurId===p.id).sort((a,b)=>String(a.date||'').localeCompare(b.date||''));
       const rows=pl.map(l=>{ const al=allocs(l.id); return `<tr><td class="mono">${esc(l.id)}<div class="small">${lotNums(l)}</div></td><td>${dfr(l.date)}</td><td>${esc(varLabel(l))}</td><td class="n">${fmt(num(l.nb_palox))}</td><td class="n">${fmt(lotKg(l))}</td><td class="small">${al.map(x=>'BL '+esc(String(x.p.bl||'?').trim())+' ('+fmt(num(x.li.kg))+' kg)').join('<br>')||'<span class="muted">à la coop</span>'}</td><td class="small">${[...new Set(al.filter(x=>x.li.citerneId).map(x=>{ const c=S.citernes[x.li.citerneId]; return esc(citName(c))+(c?.lot_jus?' · lot '+esc(c.lot_jus):''); }))].join('<br>')||'–'}</td><td><span class="chip ${lotStatut(l)[1]}">${lotStatut(l)[0]}</span></td></tr>`; });
       const cits=[...new Set(pl.flatMap(l=>allocs(l.id).map(x=>x.li.citerneId).filter(Boolean)))].map(id=>S.citernes[id]).filter(Boolean);
-      const pfp=list('pf').filter(f=>(f.conso||[]).some(x=>x.producteurId===p.id&&num(x.kg)>0)||(!(f.conso||[]).length&&cits.some(c=>S.expeditions[f.expeditionId]?.citerneId===c.id)));
+      const pfp=list('pf').filter(f=>(f.conso||[]).some(x=>x.producteurId===p.id&&num(x.kg)>0)||(!(f.conso||[]).length&&cits.some(c=>pfExps(f).some(e=>e.citerneId===c.id))));
       const kgP=pl.reduce((a,l)=>a+lotKg(l),0), kgJ=list('pf').reduce((a,f)=>a+(f.conso||[]).filter(x=>x.producteurId===p.id).reduce((b,x)=>b+num(x.kg),0),0);
       blocks.push(`<div class="sec"><h3>Producteur · ${esc(prodName(p))}${p.adherent?' <span class="chip">ADH</span>':''} <span class="chip">${esc(prodCode(p)||'sans code')}</span><span class="chip acc">${pl.length} apport(s) · ${fmt(kgP)} kg</span></h3>
         <p class="small">${[p.societe?esc(p.societe):'',p.code_ell?'nom ELL : '+esc(p.code_ell):'','citerne(s) : '+(cits.map(c=>esc(citName(c))).join(', ')||'aucune'),kgJ?`jus consommé chez JDS (déclaratif) : <b>${fmt(kgJ)} kg</b>`:''].filter(Boolean).join(' · ')}</p>
@@ -1170,7 +1179,7 @@ function vTrace(){
     press.forEach(p=>blocks.push(`<div class="sec"><h3>BL pressage ${esc(p.bl)}</h3><div class="chain">${(p.lignes||[]).map(li=>S.lots[li.lotId]?traceLot(S.lots[li.lotId]):'').join('')}</div></div>`));
     cits.forEach(c=>{ blocks.push(up_(c)); blocks.push(`<div class="sec"><h3>Descente aval · ${esc(citName(c))}</h3><div class="chain">${traceCit(c)}</div></div>`); });
     exps.forEach(e=>{ const c=S.citernes[e.citerneId]; if(c&&!cits.includes(c)) blocks.push(up_(c)); });
-    pfs.forEach(f=>{ const e=S.expeditions[f.expeditionId], c=e&&S.citernes[e.citerneId]; blocks.push(`<div class="sec"><h3>Produit fini ${esc(f.lot)} · ${esc(f.client_final||'')}</h3><p class="small">Expédition BL ${esc(e?.bl||'?')} · Citerne ${esc(citName(c))} · lot jus ${esc(c?.lot_jus||'?')}</p><p class="small">N° apport ERP : <b>${esc(f.apport_erp||'—')}</b> · produit : ${fmt(pfNb(f))} ${pfUnit(f,pfNb(f))} · mouvements : ${livLines(f.id).map(x=>'BL '+esc(x.d.bl||'?')+' du '+dfr(x.d.date)+(livTr(x.d)?' JDS → stock coop':(livOrig(x.d)==='COOP'?' coop → ':' → ')+esc(x.d.client||'?'))+(x.d.destination?' ('+esc(x.d.destination)+')':'')+' : '+fmt(num(x.li.nb))+(liTickets(x.li).length?' [palettes '+liTickets(x.li).map(esc).join(', ')+']':'')).join(' · ')||'rien'} · <b>stock JDS : ${fmt(pfStockAt(f,'JDS'))} · coop : ${fmt(pfStockAt(f,'COOP'))}</b>${pfPals(f).length?' · palettes chez JDS : '+(pfPalStock(f).map(p=>esc(p.t)).join(', ')||'aucune'):''}</p></div>`); if(c) blocks.push(up_(c)); });
+    pfs.forEach(f=>{ blocks.push(`<div class="sec"><h3>Produit fini ${esc(f.lot)} · ${esc(f.client_final||'')}</h3><p class="small">${pfExps(f).map(e=>{ const c=S.citernes[e.citerneId]; return 'Expédition BL '+esc(e.bl||'?')+' · Citerne '+esc(citName(c))+' · lot jus '+esc(c?.lot_jus||'?')+(pfExpIds(f).length>1?' ('+pct(pfShare(f,e.id),0)+')':''); }).join('<br>')||'Expédition ?'}</p><p class="small">N° apport ERP : <b>${esc(f.apport_erp||'—')}</b> · produit : ${fmt(pfNb(f))} ${pfUnit(f,pfNb(f))} · mouvements : ${livLines(f.id).map(x=>'BL '+esc(x.d.bl||'?')+' du '+dfr(x.d.date)+(livTr(x.d)?' JDS → stock coop':(livOrig(x.d)==='COOP'?' coop → ':' → ')+esc(x.d.client||'?'))+(x.d.destination?' ('+esc(x.d.destination)+')':'')+' : '+fmt(num(x.li.nb))+(liTickets(x.li).length?' [palettes '+liTickets(x.li).map(esc).join(', ')+']':'')).join(' · ')||'rien'} · <b>stock JDS : ${fmt(pfStockAt(f,'JDS'))} · coop : ${fmt(pfStockAt(f,'COOP'))}</b>${pfPals(f).length?' · palettes chez JDS : '+(pfPalStock(f).map(p=>esc(p.t)).join(', ')||'aucune'):''}</p></div>`); pfExps(f).forEach(e=>{ const c=S.citernes[e.citerneId]; if(c) blocks.push(up_(c)); }); });
     res=blocks.length?blocks.join(''):`<div class="msg info">Aucun résultat pour « ${esc(UI.traceQ)} ».</div>`;
   }
   const reg=[], qq=up(UI.traceQ).trim(); list('pressages').forEach(p=>(p.lignes||[]).forEach(li=>{ const l=S.lots[li.lotId], c=S.citernes[li.citerneId]; const ex=c?expOf(c.id):[]; const pr=prodOf(l); if(qq&&![li.lotId,p.bl,c?.lot_jus,citName(c),prodName(pr),pr?.societe,pr?.code_erp,pr?.code_ell].some(v=>up(v).includes(qq))) return;
@@ -1364,7 +1373,7 @@ function fieldsOf(col,r){
       {k:'lot_jus',l:'N° lot du jus',req:1,w:'s'},{k:'ddm',l:'DDM',t:'date',req:1,w:'s'},{k:'litres',l:'Litres expédiés',t:'number',req:1,w:'s',live:1},{k:'kg',l:'Poids expédié (kg)',t:'number',w:'s',h:'Vide = litres × densité de la citerne'},{k:'plombs',l:'N° de plombs',w:'s'},
       ...(r.type==='VENTE'?[{k:'commande',l:'N° de commande',w:'s',list:'dlCmd'},{k:'_prix',sep:'Prix de vente'},{k:'prix_vente',l:'Prix de vente HT (€)',t:'number',w:'s',live:1},{k:'unite',l:'Unité du prix',t:'select',o:[['€/L','€/L'],['€/kg','€/kg de jus']],blank:false,w:'s',live:1}]:[{k:'_rec',sep:'Réception chez le prestataire'},{k:'date_reception',l:'Date de réception',t:'date',w:'s'},{k:'kg_recu',l:'Poids de jus réceptionné (kg)',t:'number',w:'s',live:1,h:'Confirmé par JUS DU SOLEIL'}]),{k:'notes',l:'Notes',t:'textarea',w:'l'}];
     case 'pf': return [
-      {k:'expeditionId',l:'Expédition d\'origine',t:'select',o:list('expeditions').filter(e=>e.type!=='VENTE').map(e=>[e.id,'BL '+(e.bl||'?')+' – '+citName(S.citernes[e.citerneId])+' – '+fmt(num(e.litres))+' L']),req:1,w:'m',live:1},
+      {k:'expeditionId',l:'Expédition d\'origine (principale)',t:'select',o:list('expeditions').filter(e=>e.type!=='VENTE').map(e=>[e.id,'BL '+(e.bl||'?')+' – '+citName(S.citernes[e.citerneId])+' – '+fmt(num(e.litres))+' L']),req:1,w:'m',live:1},
       {k:'type',l:'Produit',t:'select',o:Object.entries(PF_TYPES),blank:false,w:'m',live:1},
       {k:'client_final',l:'Client final',w:'s',list:'dlClients',req:1},{k:'date',l:'Date de conditionnement',t:'date',w:'s'},{k:'dossier',l:'Dossier d\'archive',w:'s',h:'Vide = '+esc((isFut(r)?'FUT › ':'EMBOUTEILLAGE › ')+pfFolder({...r,dossier:''}))},{k:'lot',l:'N° lot produit fini',req:1,w:'s'},{k:'apport_erp',l:'N° apport ERP (entrée PF)',w:'s'},{k:'ddm',l:'DDM',t:'date',req:1,w:'s'},
       {k:'kg_jus',l:'Kg de jus utilisés (JDS)',t:'number',w:'s',live:1,h:'Vide = total du détail par producteur'},
@@ -1423,7 +1432,7 @@ function drawEditor(){
   form+='</div>';
   let body=`${modalState.newProd?newProdForm():''}<div class="sec"><h3>Informations</h3>${form}${col==='citernes'&&!isNew?citInfo(r):''}${col==='expeditions'?expInfo(r)+expPrixInfo(r):''}${col==='pf'?pfInfo(r)+pfPrixInfo(r):''}${col==='lots'&&!isNew?lotInfo(r):''}</div>`;
   if(col==='pressages') body+=linesEditor(r);
-  if(col==='pf') body+=consoEditor(r)+palEditor(r);
+  if(col==='pf') body+=pfMultiExp(r)+consoEditor(r)+palEditor(r);
   if(col==='livraisons') body+=livLinesEditor(r);
   if(col==='commandes'){ body+=cmdLinesEditor(r)+cmdActions(r)+pjEditor(r)+ctrlPreview(col,r); }
   if(col==='citernes') body+=pressEditor(r,isNew);
@@ -1442,13 +1451,13 @@ function expRecInfo(e){ if(e.type==='VENTE'||!expRecu(e)) return ''; const k=exp
 function expInfo(e){ const c=S.citernes[e.citerneId]; if(!c) return ''; const rest=citL(c)-citSorties(c.id)+(S.expeditions[e.id]?num(S.expeditions[e.id].litres):0);
   return `<div class="msg info" style="margin-top:12px">${esc(citName(c))} : lot <b>${esc(c.lot_jus||'?')}</b>, DDM <b>${dfr(c.ddm)||'?'}</b>, ${fmt(citL(c))} L dont <b>${fmt(rest)} L disponibles</b> pour ce BL.${num(e.litres)?` · ${fmt(num(e.litres))} L ≈ <b>${fmt(num(e.litres)*citDens(c))} kg</b> (densité ${fmt(citDens(c),3)})`:''} ${!e.lot_jus&&c.lot_jus?`<button class="btn sm" data-a="copylot">Reprendre lot et DDM de la citerne</button>`:''}</div>${expRecInfo(e)}`; }
 function consoEditor(f){
-  const L=f.conso||[], e=S.expeditions[f.expeditionId], tot=pfConso(f), tgt=num(f.kg_jus);
+  const L=f.conso||[], e=pfExps(f)[0], tot=pfConso(f), tgt=num(f.kg_jus);
   const rows=L.map((x,i)=>`<tr><td><select class="cell" data-cj="${i}" data-ck="producteurId" data-live="1"><option value=""></option>${opt(prodOpts(),x.producteurId)}</select></td><td><input class="cell" style="width:110px;text-align:right" data-cj="${i}" data-ck="kg" data-live="1" inputmode="decimal" value="${esc(x.kg??'')}"></td><td class="n">${tot?pct(num(x.kg)/tot):''}</td><td><button class="btn sm ghost" data-a="cjdel" data-i="${i}" aria-label="Retirer">✕</button></td></tr>`);
-  const sh=e?citProdShares(e.citerneId):{m:{},t:0};
+  const sh=pfProdShares(f);
   const theo=Object.entries(sh.m).map(([pid,k])=>`${esc(prodName(S.producteurs[pid])||'?')} ${pct(sh.t?k/sh.t:0,0)}`).join(' · ');
   return `<div class="sec"><h3>Jus consommé par producteur <span class="chip acc">${fmt(tot)} kg</span><span class="small muted" style="font-weight:400">déclaratif JUS DU SOLEIL</span><span class="r"><button class="btn sm" data-a="cjtheo" ${e?'':'disabled'}>Proposer la répartition théorique</button><button class="btn sm" data-a="cjadd">+ Producteur</button></span></h3>
    ${rows.length?`<div class="tw"><table><thead><tr><th>Producteur</th><th class="n">Kg de jus</th><th class="n">Part</th><th></th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`:'<div class="msg info">Saisis ici les kg de jus consommés par producteur que JUS DU SOLEIL communique après la production.</div>'}
-   <div class="small muted" style="margin-top:8px">${tot?`Total déclaré ${fmt(tot)} kg ≈ ${fmt(tot/pfDens(f))} L (densité ${fmt(pfDens(f),3)})${tgt?` · total de la fiche ${fmt(tgt)} kg, écart ${fmt(tot-tgt)} kg`:''}. `:''}${theo?'Composition théorique de la citerne (kg de grenades pressés) : '+theo+'.':''}${!num(f.kg_jus)&&tot?' Le total de kg de jus utilisés sera repris de ce détail.':''}</div></div>`;
+   <div class="small muted" style="margin-top:8px">${tot?`Total déclaré ${fmt(tot)} kg ≈ ${fmt(tot/pfDens(f))} L (densité ${fmt(pfDens(f),3)})${tgt?` · total de la fiche ${fmt(tgt)} kg, écart ${fmt(tot-tgt)} kg`:''}. `:''}${theo?'Composition théorique '+(pfExpIds(f).length>1?'des citernes':'de la citerne')+' (kg de grenades pressés) : '+theo+'.':''}${!num(f.kg_jus)&&tot?' Le total de kg de jus utilisés sera repris de ce détail.':''}</div></div>`;
 }
 function palEditor(f){
   const P_=f.palettes||[], liv=S.pf[f.id]?palLoc(f.id):{}, tot=P_.reduce((a,p)=>a+num(p.nb),0), u=isFut(f)?'fûts':'bouteilles';
@@ -1484,9 +1493,15 @@ function livLinesEditor(d){
 function pfStockInfo(f){ const ls=livLines(f.id); if(!pfNb(f)) return ''; const st=pfStock(f);
   const sj=pfStockAt(f,'JDS'), sc=pfStockAt(f,'COOP');
   return `<div class="msg ${st<0?'ko':'info'}" style="margin-top:8px">Stock : <b>${fmt(sj)} ${pfUnit(f,sj)} chez JDS</b>${sc?` · <b>${fmt(sc)} à la coop</b>`:''} (${fmt(st*pfKgUnit(f))} kg) sur ${fmt(pfNb(f))} produits${ls.length?' · mouvements : '+ls.map(x=>'BL '+esc(x.d.bl||'?')+' du '+dfr(x.d.date)+(livTr(x.d)?' JDS → coop':(livOrig(x.d)==='COOP'?' coop → ':' → ')+esc(x.d.client||'?'))+' ('+fmt(num(x.li.nb))+')').join(', '):''}</div>`; }
-function pfInfo(f){ const e=S.expeditions[f.expeditionId]; const rd=pfRdt(f); const p=P();
-  let s=''; if(e){ const c=S.citernes[e.citerneId]; const used=pfOf(e.id).filter(x=>x.id!==f.id).reduce((a,x)=>a+pfKgJus(x),0), base=expRecu(e)||expKg(e);
-    s+=`BL ${esc(e.bl||'?')} (${esc(citName(c))}, lot jus <b>${esc(e.lot_jus||'?')}</b>) : ${fmt(base)} kg ${expRecu(e)?'réceptionnés par JDS':'expédiés (réception JDS à confirmer)'}, <b>${fmt(base-used)} kg</b> encore à conditionner. `; }
+function pfMultiExp(f){ const ids=pfExpIds(f), main=f.expeditionId, others=list('expeditions').filter(e=>e.type!=='VENTE'&&e.id!==main).sort((a,b)=>String(a.date||'').localeCompare(b.date||''));
+  if(!main) return ''; const multi=ids.length>1;
+  return `<div class="sec"><h3>Production sur plusieurs citernes <span class="small muted" style="font-weight:400">une seule production JDS à partir de plusieurs BL / citernes</span></h3>
+   <div class="small" style="display:flex;gap:8px;flex-wrap:wrap">${others.map(e=>`<label style="display:inline-flex;gap:6px;align-items:center;border:1px solid var(--line);border-radius:6px;padding:4px 8px;background:var(--surface)"><input type="checkbox" data-pexp="${esc(e.id)}" data-live="1" ${(f.expeditionIds||[]).includes(e.id)?'checked':''}>BL <b>${esc(e.bl||'?')}</b> · ${esc(citName(S.citernes[e.citerneId]))} · ${fmt(expRecu(e)||expKg(e))} kg</label>`).join('')||'<span class="muted">Aucune autre expédition</span>'}</div>
+   ${multi?`<div class="tw" style="margin-top:10px"><table><thead><tr><th>BL</th><th>Citerne · lot jus</th><th class="n">Kg reçus / expédiés</th><th class="n">Kg de jus pris pour ce PF</th><th class="n">Part</th></tr></thead><tbody>${pfExps(f).map(e=>`<tr><td class="mono">${esc(e.bl||'?')}</td><td>${esc(citName(S.citernes[e.citerneId]))} · ${esc(S.citernes[e.citerneId]?.lot_jus||'?')}</td><td class="n">${fmt(expRecu(e)||expKg(e))}</td><td><input class="cell" style="width:110px;text-align:right" data-psplit="${esc(e.id)}" data-live="1" inputmode="decimal" placeholder="auto" value="${esc((f.split||{})[e.id]??'')}"></td><td class="n">${pct(pfShare(f,e.id),1)}</td></tr>`).join('')}</tbody></table></div>
+   <p class="small muted">Laisse « auto » pour répartir au prorata des kg reçus par JDS (ou expédiés). Si JDS te donne le détail par citerne, saisis les kg de jus pris sur chaque BL (tous les BL doivent être renseignés).</p>`:'<p class="small muted" style="margin-top:6px">Coche les autres BL si cette production a mélangé plusieurs citernes : coûts, culture BEEF/BIO, traçabilité et jus restant chez JDS seront répartis sur chaque citerne.</p>'}</div>`; }
+function pfInfo(f){ const rd=pfRdt(f); const p=P();
+  let s=''; pfExps(f).forEach(e=>{ const c=S.citernes[e.citerneId]; const used=pfOf(e.id).filter(x=>x.id!==f.id).reduce((a,x)=>a+pfKgJus(x)*pfShare(x,e.id),0), base=expRecu(e)||expKg(e), multi=pfExpIds(f).length>1;
+    s+=`BL ${esc(e.bl||'?')} (${esc(citName(c))}, lot jus <b>${esc(e.lot_jus||'?')}</b>) : ${fmt(base)} kg ${expRecu(e)?'réceptionnés par JDS':'expédiés (réception JDS à confirmer)'}, <b>${fmt(base-used)} kg</b> encore à conditionner${multi?` · part de cette production : <b>${pct(pfShare(f,e.id),1)}</b>${pfKgJus(f)?' ≈ '+fmt(pfKgJus(f)*pfShare(f,e.id))+' kg':''}`:''}.<br>`; });
   const kj=pfKgJus(f), d=pfDens(f);
   if(kj) s+=isFut(f)?`${fmt(kj)} kg de jus ≈ ${fmt(kj/d)} L ≈ <b>${fmt(kj/d/p.fut_L,1)} fûts</b> de ${p.fut_L} L (densité ${fmt(d,3)}). `:`${fmt(kj)} kg de jus ≈ ${fmt(kj/d)} L ≈ <b>${fmt(kj/d/p.bt_L)} bouteilles</b> 75 cl, soit ${fmt(p.bt_L*d,3)} kg de jus par bouteille (densité ${fmt(d,3)}). ${num(f.nb_bt)?`Réel : <b>${fmt(kj/num(f.nb_bt),3)} kg/bouteille</b>. `:''}`;
   if(isFinite(rd)) s+=`Rendement : <b>${pct(rd)}</b>.`;
@@ -1570,6 +1585,7 @@ function syncDraft(){
   $$('[data-li]',root).forEach(el=>{ const i=+el.dataset.li, k=el.dataset.lk, li=r.lignes[i]; if(k==='pfId'&&li.pfId!==el.value&&modalState.col==='livraisons'){ li.prix=null; li._src=''; } if(k==='prix'&&String(li.prix??'')!==el.value) li._src=''; li[k]=el.value; });
   $$('[data-ci]',root).forEach(el=>{ const i=+el.dataset.ci, k=el.dataset.ck; if(k==='montant'&&el.readOnly) return; r.couts[i][k]=el.value; });
   $$('[data-cj]',root).forEach(el=>{ const i=+el.dataset.cj; r.conso[i][el.dataset.ck]=el.value; });
+  if(modalState.col==='pf'){ const px=$$('[data-pexp]',root); if(px.length) r.expeditionIds=px.filter(el=>el.checked).map(el=>el.dataset.pexp).filter(id=>id!==r.expeditionId); r.split=r.split||{}; $$('[data-psplit]',root).forEach(el=>{ r.split[el.dataset.psplit]=el.value; }); Object.keys(r.split).forEach(id=>{ if(!pfExpIds(r).includes(id)) delete r.split[id]; }); }
   $$('[data-pal]',root).forEach(el=>{ const i=+el.dataset.pal; r.palettes[i][el.dataset.pk]=el.value.trim(); });
   if(modalState.col==='pressages') (r.lignes||[]).forEach(li=>{ const a=String(palAuto(li)); if(li.palox==null||li.palox===''||li._pa===String(li.palox)){ li.palox=a; } li._pa=a; });
   if(modalState.col==='commandes'){ const seen={}; $$('[data-cpal]',root).forEach(el=>{ const i=+el.dataset.cpal; if(!seen[i]){ seen[i]=1; r.lignes[i].tickets=[]; } if(el.checked) r.lignes[i].tickets.push(el.dataset.t); }); (r.lignes||[]).forEach(li=>{ const f=S.pf[li.pfId]; if(f&&(li.tickets||[]).length&&li._tk!==li.tickets.join(' ')){ li.nb=String(pfPals(f).filter(p=>li.tickets.includes(p.t)).reduce((a,p)=>a+num(p.nb),0)); } li._tk=(li.tickets||[]).join(' '); }); if(!r.culture&&clientCult(r.client)&&r._cc!==r.client){ r.culture=/BEEF/.test(clientCult(r.client))?'BEEF':''; } r._cc=r.client; r.unite=cmdVrac(r)?(['€/L','€/kg'].includes(r.unite)?r.unite:'€/L'):pfU({type:r.produit,unite:r.unite}); }
@@ -1600,9 +1616,9 @@ function validate(col,r){
     const saved=S.livraisons[r.id], O=livOrig(r); Object.entries(per).forEach(([id,n])=>{ const f=S.pf[id]; if(!f) return; const prev=saved&&livOrig(saved)===O?(saved.lignes||[]).filter(x=>x.pfId===id).reduce((a,x)=>a+num(x.nb),0):0; const dispo=pfStockAt(f,O)+prev; if(n>dispo+0.001) block.push(`${f.lot} : ${fmt(n)} ${pfUnit(f,n)} demandés pour ${fmt(dispo)} en stock ${LOCS[O]}`); }); }
   if(col==='pf'&&isFut(r)&&num(r.kg_futs)&&num(r.nb_futs)>1&&num(r.kg_futs)<=400){ r.poids_fut=r.kg_futs; r.kg_futs=''; }
   if(col==='pf'&&!pfKgJus(r)) block.push('Kg de jus utilisés obligatoire (ou détail par producteur)');
-  if(col==='pf'){ const e0=S.expeditions[r.expeditionId]; if(e0&&expRecu(e0)){ const other=pfOf(e0.id).filter(x=>x.id!==r.id).reduce((a,x)=>a+pfKgJus(x),0); if(other+pfKgJus(r)>expRecu(e0)*1.005) warn.push(`Jus consommé (${fmt(other+pfKgJus(r))} kg) supérieur au poids réceptionné par JDS (${fmt(expRecu(e0))} kg)`); }
+  if(col==='pf'){ pfExps(r).forEach(e0=>{ if(!expRecu(e0)) return; const other=pfOf(e0.id).filter(x=>x.id!==r.id).reduce((a,x)=>a+pfKgJus(x)*pfShare(x,e0.id),0), mine=pfKgJus(r)*pfShare(r,e0.id); if(other+mine>expRecu(e0)*1.005) warn.push(`BL ${e0.bl||'?'} : jus consommé (${fmt(other+mine)} kg) supérieur au poids réceptionné par JDS (${fmt(expRecu(e0))} kg)`); });
     if((r.conso||[]).some(x=>num(x.kg)&&!x.producteurId)) warn.push('Une ligne de consommation n\'a pas de producteur'); }
-  if(col==='pf'){ const e=S.expeditions[r.expeditionId]; if(e&&!expRecu(e)){ const used=pfOf(e.id).filter(x=>x.id!==r.id).reduce((a,x)=>a+pfKgJus(x),0); if(pfKgJus(r)>expKg(e)-used+5) warn.push(`${fmt(pfKgJus(r))} kg de jus utilisés pour ${fmt(expKg(e)-used)} kg restant sur le BL`); }
+  if(col==='pf'){ pfExps(r).forEach(e=>{ if(expRecu(e)) return; const used=pfOf(e.id).filter(x=>x.id!==r.id).reduce((a,x)=>a+pfKgJus(x)*pfShare(x,e.id),0), mine=pfKgJus(r)*pfShare(r,e.id); if(mine>expKg(e)-used+5) warn.push(`BL ${e.bl||'?'} : ${fmt(mine)} kg de jus utilisés pour ${fmt(expKg(e)-used)} kg restant`); });
     if(num(r.kg_jus)&&pfConso(r)&&Math.abs(num(r.kg_jus)-pfConso(r))>num(r.kg_jus)*0.005) warn.push(`Détail par producteur (${fmt(pfConso(r))} kg) différent du total de kg de jus utilisés (${fmt(num(r.kg_jus))} kg)`);
     const rd=pfRdt(r); if(isFinite(rd)&&rd<P().rdt_pf_min) warn.push(`Rendement de conditionnement ${pct(rd)} inférieur à ${pct(P().rdt_pf_min,0)}`); if(isFinite(rd)&&rd>1.02) warn.push(`Rendement ${pct(rd)} supérieur à 100 % : vérifier les quantités`); }
   return {block,warn};
@@ -1881,9 +1897,9 @@ async function doExport(){
   const bl=[]; list('pressages').forEach(p=>(p.lignes||[]).forEach(li=>bl.push({'BL ERP':p.bl,Date:p.date,Lot:li.lotId,Apporteur:prodName(prodOf(S.lots[li.lotId])),'Kg':num(li.kg),Palox:liPal(li),Citerne:citName(S.citernes[li.citerneId])}))); add('BL pressage',bl);
   add('Citernes',citSorted().map(c=>{ const r=citPL(c); return {Citerne:citName(c),Destination:c.destination,'Client final':c.client_final,Culture:c.culture,Statut:citStatus(c)[0],'Lot jus':c.lot_jus,DDM:c.ddm,'Kg ADH':citKgAdh(c.id),'Kg presses total':citKgTot(c),Litres:citL(c),'L/kg':isFinite(citRdt(c))?+citRdt(c).toFixed(4):'','Densite':+citDens(c).toFixed(4),'Kg jus':Math.round(citKgJus(c)),'Rdt massique':isFinite(citRdtMass(c))?+citRdtMass(c).toFixed(4):'','Quote-part':+r.part.toFixed(4),'Litres UNI-VERT':Math.round(r.lAdh),'Expedie L':citSorties(c.id),Plombs:c.plombs,'Cout matiere':+r.mat.toFixed(2),'Frais fixes':+r.ff.toFixed(2),'Analyses phyto':+r.an.toFixed(2),Pressage:+r.press.toFixed(2),'Transport GRENATITUDE':+r.trp.toFixed(2),'Citerne+transport':+(r.cit+r.exp).toFixed(2),'Prestation PF':+r.pf.toFixed(2),'Total couts':+r.tot.toFixed(2),CA:+r.ca.toFixed(2),Marge:+r.marge.toFixed(2)}; }));
   add('Expeditions',list('expeditions').map(e=>({'BL ERP':e.bl,Date:e.date,Citerne:citName(S.citernes[e.citerneId]),Type:EXP_TYPES[e.type],Destinataire:e.destinataire,'Client final':e.client_final,'Lot jus':e.lot_jus,DDM:e.ddm,Litres:num(e.litres),Kg:Math.round(expKg(e)),'Date reception JDS':e.date_reception||'','Kg recus JDS':expRecu(e)||'','Ecart reception kg':expRecu(e)?Math.round(expRecu(e)-expKg(e)):'','Kg consommes':expConso(e.id),Plombs:e.plombs,'Couts EUR':sumCouts(e),CA:expCA(e)})));
-  add('Produits finis',list('pf').map(f=>({Lot:f.lot,Date:f.date,Type:PF_TYPES[f.type],Culture:pfCulture(f).cult||'?','Producteurs non ADH':pfCulture(f).non.map(pid=>prodName(S.producteurs[pid])||pid).join(', '),'Client final':f.client_final,'BL expedition':S.expeditions[f.expeditionId]?.bl,DDM:f.ddm,'Kg jus utilises':Math.round(pfKgJus(f)),'L jus (calc.)':Math.round(pfLJus(f)),'Kg jus / bouteille':!isFut(f)&&num(f.nb_bt)?+(pfKgJus(f)/num(f.nb_bt)).toFixed(3):'','Nb futs':num(f.nb_futs),'Poids par fut':isFut(f)?(num(f.poids_fut)||P().fut_poids):'','Kg futs':Math.round(pfKgFuts(f)),'Nb bouteilles':num(f.nb_bt),'L conditionnes':+pfOutL(f).toFixed(1),Rendement:isFinite(pfRdt(f))?+pfRdt(f).toFixed(4):'','Couts EUR':sumCouts(f),'Prix vente':num(f.prix_vente)||'','Unite prix':num(f.prix_vente)?pfU(f):'','Prix EUR/kg':pfPrix(f)?+pfPrix(f).kg.toFixed(3):'','Prix EUR/L':pfPrix(f)?+pfPrix(f).L.toFixed(3):'','Prix EUR/unite':pfPrix(f)?+pfPrix(f).unit.toFixed(2):'',CA:+pfCA(f).toFixed(2),'Cout de revient':+pfCR(f).tot.toFixed(2),'Marge':pfPrix(f)?+(pfCA(f)-pfCR(f).tot).toFixed(2):''})));
+  add('Produits finis',list('pf').map(f=>({Lot:f.lot,Date:f.date,Type:PF_TYPES[f.type],Culture:pfCulture(f).cult||'?','Producteurs non ADH':pfCulture(f).non.map(pid=>prodName(S.producteurs[pid])||pid).join(', '),'Client final':f.client_final,'BL expedition':pfExps(f).map(e=>e.bl).join(' + '),Citernes:pfExps(f).map(e=>citName(S.citernes[e.citerneId])).join(' + '),DDM:f.ddm,'Kg jus utilises':Math.round(pfKgJus(f)),'L jus (calc.)':Math.round(pfLJus(f)),'Kg jus / bouteille':!isFut(f)&&num(f.nb_bt)?+(pfKgJus(f)/num(f.nb_bt)).toFixed(3):'','Nb futs':num(f.nb_futs),'Poids par fut':isFut(f)?(num(f.poids_fut)||P().fut_poids):'','Kg futs':Math.round(pfKgFuts(f)),'Nb bouteilles':num(f.nb_bt),'L conditionnes':+pfOutL(f).toFixed(1),Rendement:isFinite(pfRdt(f))?+pfRdt(f).toFixed(4):'','Couts EUR':sumCouts(f),'Prix vente':num(f.prix_vente)||'','Unite prix':num(f.prix_vente)?pfU(f):'','Prix EUR/kg':pfPrix(f)?+pfPrix(f).kg.toFixed(3):'','Prix EUR/L':pfPrix(f)?+pfPrix(f).L.toFixed(3):'','Prix EUR/unite':pfPrix(f)?+pfPrix(f).unit.toFixed(2):'',CA:+pfCA(f).toFixed(2),'Cout de revient':+pfCR(f).tot.toFixed(2),'Marge':pfPrix(f)?+(pfCA(f)-pfCR(f).tot).toFixed(2):''})));
   add('Marges',margeRows().map(r=>({Type:r.kind,Reference:r.ref,Date:r.date,Client:r.client||'',Quantite:r.qte,Kg:Math.round(r.kg),Litres:Math.round(r.L),Prix:r.prix,'Prix EUR/kg':isFinite(r.pkg)?+r.pkg.toFixed(3):'',CA:+r.ca.toFixed(2),'Cout de revient':+r.cr.toFixed(2),'Cout EUR/kg':isFinite(r.crkg)?+r.crkg.toFixed(3):'',Marge:r.priced?+r.mg.toFixed(2):'','Marge %':r.priced&&r.ca?+(r.mg/r.ca).toFixed(4):'','Amont citerne compte':r.upOk?'OUI':'NON'})));
-  const cj=[]; list('pf').forEach(f=>(f.conso||[]).forEach(x=>cj.push({'Lot PF':f.lot,Date:f.date,Type:PF_TYPES[f.type],'Client final':f.client_final,'BL expedition':S.expeditions[f.expeditionId]?.bl,Producteur:prodName(S.producteurs[x.producteurId]),'Kg jus consommes':num(x.kg)}))); add('Conso JDS producteurs',cj);
+  const cj=[]; list('pf').forEach(f=>(f.conso||[]).forEach(x=>cj.push({'Lot PF':f.lot,Date:f.date,Type:PF_TYPES[f.type],'Client final':f.client_final,'BL expedition':pfExps(f).map(e=>e.bl).join(' + '),Producteur:prodName(S.producteurs[x.producteurId]),'Kg jus consommes':num(x.kg)}))); add('Conso JDS producteurs',cj);
   const cc=[]; ['lots','pressages','citernes','expeditions','pf'].forEach(col=>list(col).forEach(r=>(r.couts||[]).forEach(c=>cc.push({Etape:STEP[col],Fiche:recRef(col,r),Libelle:c.lib,Nature:c.cat,Quantite:num(c.qte),PU:num(c.pu),Montant:+lineAmt(c).toFixed(2)})))); add('Couts',cc);
   const lv=[]; list('livraisons').forEach(d=>(d.lignes||[]).forEach(li=>{ const f=S.pf[li.pfId]; lv.push({'BL':d.bl,Date:d.date,'Depuis':livOrig(d)==='COOP'?'COOP':'JDS','Mouvement':livTr(d)?'Transfert vers coop':'Livraison client',Client:d.client,'Lieu':d.destination||'',Transporteur:d.transporteur||'','Lot PF':f?.lot,'Apport ERP':f?.apport_erp||'','Tickets palettes':liTickets(li).join(' '),Produit:PF_TYPES[f?.type]||'',Culture:f?(pfCulture(f).cult||'?'):'',DDM:f?.ddm,Quantite:num(li.nb),Unite:f?pfUnit(f,2):'',Kg:Math.round(livKg(li)),'Prix vente':liPrix(li)?liPrix(li).pv:'','Unite prix':liPrix(li)?liPrix(li).u:'','Source prix':liPrix(li)?.src||'','Prix EUR/kg':liPrix(li)?+liPrix(li).kg.toFixed(3):'',CA:+liCA(li).toFixed(2),'Cout de revient':+liCR(li).toFixed(2),Marge:liPrix(li)?+(liCA(li)-liCR(li)).toFixed(2):''}); })); add('Livraisons PF',lv.map(x=>x));
   const pl=[]; list('pf').forEach(f=>{ const liv=palLoc(f.id); pfPals(f).forEach(p=>{ const x=liv[p.t]; pl.push({'Lot PF':f.lot,'Apport ERP':f.apport_erp||'','Ticket palette':p.t,Quantite:num(p.nb),Produit:PF_TYPES[f.type],DDM:f.ddm,Situation:!x?'Chez JDS':x.loc==='COOP'?'A la coop':'Livree','Dernier BL':x?.d.bl||'','Client':x&&x.loc==='CLIENT'?x.d.client||'':'','Date mouvement':x?.d.date||''}); }); }); add('Palettes',pl);
@@ -1955,7 +1971,7 @@ document.addEventListener('click',async e=>{
     case 'lidel': syncDraft(); modalState.r.lignes.splice(+t.dataset.i,1); redrawKeep(); break;
     case 'cjadd': syncDraft(); (modalState.r.conso=modalState.r.conso||[]).push({producteurId:'',kg:''}); redrawKeep(); break;
     case 'cjdel': syncDraft(); modalState.r.conso.splice(+t.dataset.i,1); redrawKeep(); break;
-    case 'cjtheo': { syncDraft(); const f=modalState.r, e=S.expeditions[f.expeditionId]; if(!e) break; const sh=citProdShares(e.citerneId); if(!sh.t){ toast('Aucun lot pressé dans la citerne de cette expédition'); break; }
+    case 'cjtheo': { syncDraft(); const f=modalState.r; if(!pfExps(f).length) break; const sh=pfProdShares(f); if(!sh.t){ toast('Aucun lot pressé dans la citerne de cette expédition'); break; }
       const tot=num(f.kg_jus)||pfConso(f); if(!tot){ toast('Saisis d\'abord les kg de jus utilisés'); break; }
       f.conso=Object.entries(sh.m).map(([pid,k])=>({producteurId:pid==='?'?'':pid,kg:String(Math.round(tot*k/sh.t))})); toast('Répartition théorique proposée : remplace par les chiffres de JDS'); redrawKeep(); break; }
     case 'cadd': syncDraft(); modalState.r.couts.push({lib:'',cat:'Autre',qte:'',pu:'',montant:''}); redrawKeep(); break;
