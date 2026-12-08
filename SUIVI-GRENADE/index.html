@@ -406,6 +406,7 @@ function syncLabel(){ if(MODE!=='local') return; const d=$('#syncDot'), t=$('#sy
   else { d.className='dot off'; t.innerHTML=fsSupported()?'<button class="btn sm" data-a="fsconnect">Relier au dossier OneDrive</button>':'Enregistré dans ce navigateur uniquement'; }
   const bn=$('#fsBanner'); if(bn) bn.innerHTML=fsBannerHtml(); }
 document.addEventListener('submit',e=>{ if(e.target.dataset.srvform){ e.preventDefault(); const v=($('#srv_tok')?.value||'').trim(); if(v) srvLogin(v); } });
+document.addEventListener('toggle',e=>{ const d=e.target; if(d?.dataset?.tog) UI[d.dataset.tog]=d.open; },true);
 window.addEventListener('focus',srvCheck); setInterval(srvCheck,30000);
 window.addEventListener('focus',fsCheckRemote); document.addEventListener('visibilitychange',()=>{ if(!document.hidden) fsCheckRemote(); }); setInterval(fsCheckRemote,60000);
 async function saveBlob(name,blob){
@@ -952,15 +953,30 @@ const lotNums=l=>[l.lot_frulog?`<span class="chip" title="Ancien lot FRULOG">FRU
 /* Filtres de l'onglet Apports (aussi appliqués à l'export Excel) */
 function lotStatut(l){ const k=lotKg(l), a=lotAff(l.id), pr=lotPresse(l.id); return k&&pr>=k-0.5?['Pressé','ok']:a-pr>0.5?['Chez GRENATITUDE','warn']:pr?['Pressé en partie','acc']:['À la coop','']; }
 const hasFrulog=l=>!!String(l.lot_frulog||'').trim();
+/* Factures des apports envoyées par les négoces (non adhérents) : réception et pointage, par producteur */
+const prodLots=pid=>list('lots').filter(l=>l.producteurId===pid);
+const prodKg=pid=>prodLots(pid).reduce((a,l)=>a+lotKg(l),0);
+const prodAchat=pid=>prodLots(pid).reduce((a,l)=>a+lotAchat(l),0);
+function factStatut(p){ if(!p) return ['Producteur ?','']; if(p.adherent) return ['ADH','']; if(p.fact_pointee==='OUI') return ['Pointée','ok']; if(String(p.fact_num||'').trim()||num(p.fact_ht)) return ['Reçue, à pointer','warn']; return ['À recevoir','ko']; }
+const lotFact=l=>factStatut(S.producteurs[l.producteurId]);
+function factBlock(rows){ const pids=[...new Set(rows.map(l=>l.producteurId).filter(id=>id&&S.producteurs[id]&&!S.producteurs[id].adherent))].map(id=>S.producteurs[id]).sort((a,b)=>prodName(a).localeCompare(prodName(b)));
+  if(!pids.length) return ''; let tA=0,tF=0,np=0,nr=0;
+  const tr=pids.map(p=>{ const att=prodAchat(p.id), fh=num(p.fact_ht), st=factStatut(p), ec=fh?(Math.round((fh-att)*100)/100||0):0; tA+=att; tF+=fh; if(st[0]==='Pointée') np++; if(st[0]!=='À recevoir') nr++;
+    return `<tr class="click" data-a="edit" data-col="producteurs" data-id="${esc(p.id)}"><td>${esc(prodName(p))}<div class="small muted">${esc(prodCode(p))}</div></td><td class="n">${fmt(prodLots(p.id).length)}</td><td class="n">${fmt(prodKg(p.id))}</td><td class="n">${eur(att)}</td><td class="mono">${esc(p.fact_num||'—')}</td><td>${dfr(p.fact_date)}</td><td class="n">${fh?eur(fh):'–'}</td><td class="n">${fh?`<b style="${Math.abs(ec)>0.05?'color:var(--ko)':''}">${eur(ec)}</b>`:'–'}</td><td><span class="chip ${st[1]}">${st[0]}</span>${p.fact_note?`<div class="small muted">${esc(p.fact_note)}</div>`:''}</td><td><button class="btn sm ${st[0]==='Pointée'?'ghost':''}" data-a="factpt" data-id="${esc(p.id)}">${st[0]==='Pointée'?'Dépointer':'Pointer'}</button></td></tr>`; });
+  return `<details class="sec" style="margin:0 0 14px" ${UI.factOpen!==false?'open':''} data-tog="factOpen"><summary style="cursor:pointer"><h3 style="display:inline">Factures producteurs (négoces) <span class="chip ${np===pids.length?'ok':'warn'}">${np} / ${pids.length} pointées</span> <span class="chip">${nr} reçues</span></h3></summary>
+    <div style="margin-top:10px">${tbl([['Producteur'],['Apports','n'],['Kg','n'],['Montant attendu','n'],['N° facture'],['Date'],['Facturé HT','n'],['Écart','n'],['Statut'],['']],tr,`<tr><td colspan="3"><b>Total</b></td><td class="n"><b>${eur(tA)}</b></td><td colspan="2"></td><td class="n"><b>${eur(tF)}</b></td><td class="n">${tF?eur(tF-tA):''}</td><td colspan="2"></td></tr>`)}
+    <p class="small muted">Montant attendu = kg apportés × prix d'achat BIO (${fmt(num(P().ppp_bio),2)} €/kg, ou prix saisi sur l'apport). Clique sur un producteur pour saisir le n°, la date et le montant de sa facture ; « Pointer » valide le contrôle.</p></div></details>`; }
 function lotFiltered(){ const F=UI.lf;
   return list('lots').filter(l=>match('lots',l.id,l.bon,l.lot_frulog,l.lot_ell,prodName(prodOf(l)),l.apporteur_erp,varLabel(l),l.parcelle,l.categorie))
     .filter(l=>(!F.du||String(l.date||'')>=F.du)&&(!F.au||String(l.date||'')<=F.au))
     .filter(l=>!F.erp||(F.erp==='nofrulog'?!hasFrulog(l):F.erp==='frulog'?hasFrulog(l):F.erp==='noell'?!ellOf(l).length:true))
-    .filter(l=>!F.st||lotStatut(l)[0]===F.st); }
-function lotFilterBar(){ const F=UI.lf, on=F.du||F.au||F.erp||F.st;
+    .filter(l=>!F.st||lotStatut(l)[0]===F.st)
+    .filter(l=>!F.fact||lotFact(l)[0]===F.fact); }
+function lotFilterBar(){ const F=UI.lf, on=F.du||F.au||F.erp||F.st||F.fact;
   return `<div class="bar" style="gap:10px;flex-wrap:wrap;align-items:flex-end;margin:-4px 0 12px"><label class="small">Du <input type="date" class="cell" data-lf="du" value="${esc(F.du)}"></label><label class="small">Au <input type="date" class="cell" data-lf="au" value="${esc(F.au)}"></label>
    <label class="small">N° de lot <select class="cell" data-lf="erp">${opt([['','Tous'],['nofrulog','Sans n° FRULOG'],['frulog','Avec n° FRULOG'],['noell','Sans n° ELL']],F.erp)}</select></label>
    <label class="small">Statut <select class="cell" data-lf="st">${opt([['','Tous'],['À la coop','À la coop'],['Chez GRENATITUDE','Chez GRENATITUDE'],['Pressé en partie','Pressé en partie'],['Pressé','Pressé']],F.st)}</select></label>
+   <label class="small">Facture producteur <select class="cell" data-lf="fact">${opt([['','Toutes'],['À recevoir','À recevoir'],['Reçue, à pointer','Reçue, à pointer'],['Pointée','Pointée'],['ADH','Adhérents']],F.fact||'')}</select></label>
    ${on?'<button class="btn sm ghost" data-a="lfreset">Effacer les filtres</button>':''}</div>`; }
 function exportLots(){
   if(typeof XLSX==='undefined'){ toast('Module Excel non chargé.'); return; }
@@ -969,7 +985,7 @@ function exportLots(){
     return {'Lot (Ref. lot)':l.id,'N° bon':l.bon||'','ERP origine':l.src||'','Lot FRULOG':l.lot_frulog||'','Lot ELL':l.lot_ell||'','Date apport':dfr(l.date),'Code apporteur ERP':prodCode(pr)||(isErpCode(l.apporteur_erp)?l.apporteur_erp:''),'Fournisseur ELL':l.fournisseur_ell||'','Apporteur':prodName(pr)||'','Societe':pr?.societe||'','Adherent':pr?(pr.adherent?'OUI':'NON'):'','Culture':l.culture||'','Code variete':l.variete||'','Variete':varLabel(l),'Parcelle':l.parcelle||'','Categorie':l.categorie||'','Emballage':l.emballage||'',
       'Nb palox':num(l.nb_palox)||'','Poids net (kg)':k,'Livre GRENATITUDE (kg)':a,'Presse (kg)':ps,'A la coop (kg)':Math.round((k-a)*100)/100,'Statut':lotStatut(l)[0],
       'BL GRENATITUDE':[...new Set(al.map(x=>String(x.p.bl||'').trim()))].join(', '),'Date BL':[...new Set(al.map(x=>dfr(x.p.date)))].join(', '),'Citerne':[...new Set(al.filter(x=>x.li.citerneId).map(x=>citName(S.citernes[x.li.citerneId])))].join(', '),
-      'L jus estimes':Math.round(lotLitres(l)),'Statut achat':isAdh(l)?'ADH':'BIO','Prix achat EUR/kg':pppTarif(l),'Montant achat EUR':+lotAchat(l).toFixed(2),'Couts EUR':+sumCouts(l).toFixed(2),'Analyse phyto nette EUR':+lotAna(l).toFixed(2),'Notes':l.notes||''}; });
+      'L jus estimes':Math.round(lotLitres(l)),'Statut achat':isAdh(l)?'ADH':'BIO','Facture producteur':lotFact(l)[0],'N° facture producteur':pr?.fact_num||'','Prix achat EUR/kg':pppTarif(l),'Montant achat EUR':+lotAchat(l).toFixed(2),'Couts EUR':+sumCouts(l).toFixed(2),'Analyse phyto nette EUR':+lotAna(l).toFixed(2),'Notes':l.notes||''}; });
   const byP={}; rows.forEach(l=>{ const n=prodName(prodOf(l))||l.apporteur_erp||'?', o=byP[n]||(byP[n]={'Apporteur':n,'Adherent':isAdh(l)?'OUI':'NON','Nb lots':0,'Nb palox':0,'Poids net (kg)':0,'Livre GRENATITUDE (kg)':0,'Presse (kg)':0,'A la coop (kg)':0}); o['Nb lots']++; o['Nb palox']+=num(l.nb_palox); o['Poids net (kg)']+=lotKg(l); o['Montant achat EUR']=(o['Montant achat EUR']||0)+lotAchat(l); o['Livre GRENATITUDE (kg)']+=lotAff(l.id); o['Presse (kg)']+=lotPresse(l.id); o['A la coop (kg)']+=lotKg(l)-lotAff(l.id); });
   const syn=Object.values(byP).sort((a,b)=>b['Poids net (kg)']-a['Poids net (kg)']); const T={'Apporteur':'TOTAL','Adherent':'','Nb lots':0,'Nb palox':0,'Poids net (kg)':0,'Livre GRENATITUDE (kg)':0,'Presse (kg)':0,'A la coop (kg)':0,'Montant achat EUR':0}; syn.forEach(o=>Object.keys(T).slice(2).forEach(k=>{ o[k]=Math.round(o[k]*100)/100; T[k]+=o[k]; })); Object.keys(T).slice(2).forEach(k=>T[k]=Math.round(T[k]*100)/100); syn.push(T);
   const F=UI.lf, crit=[['Recherche',UI.q.lots||''],['Du',F.du?dfr(F.du):''],['Au',F.au?dfr(F.au):''],['N° de lot',{nofrulog:'Sans n° FRULOG',frulog:'Avec n° FRULOG',noell:'Sans n° ELL'}[F.erp]||'Tous'],['Statut',F.st||'Tous'],['Nb apports',rows.length],['Export du',dfr(today())]].map(([a,b])=>({Critere:a,Valeur:b}));
@@ -981,12 +997,13 @@ function vLots(){
   const rows=lotFiltered().sort((a,b)=>String(b.date||'').localeCompare(a.date||'')||String(b.id).localeCompare(a.id));
   let tk=0,ta=0;
   let tp=0; const tr=rows.map(l=>{ const k=lotKg(l), a=lotAff(l.id), pr=lotPresse(l.id), r=k-a; tk+=k; ta+=a; tp+=pr; const st=lotStatut(l);
-    return `<tr class="click" data-a="edit" data-col="lots" data-id="${esc(l.id)}"><td class="mono">${esc(l.bon||l.id)}<div class="small">${lotNums(l)}</div></td><td>${dfr(l.date)}</td><td>${esc(prodName(prodOf(l))||l.apporteur_erp||'')}${isAdh(l)?' <span class="chip">ADH</span>':''}</td><td>${esc(varLabel(l))}${l.parcelle?`<div class="small muted">${esc(l.parcelle)}</div>`:''}</td><td>${esc(l.categorie||'')}</td><td>${esc(l.culture||'')}</td><td class="n">${fmt(num(l.nb_palox))}</td><td class="n">${fmt(k)}</td><td class="n">${fmt(a)}</td><td class="n">${fmt(pr)}</td><td class="n">${fmt(r)}</td><td class="n muted">${fmt(lotLitres(l))}</td><td><span class="chip ${st[1]}">${st[0]}</span></td><td class="n" title="dont analyse Phytocontrol ${eur(lotAna(l))}">${eur(sumCouts(l)+lotAna(l))}</td><td>${ctrlChip('lots',l)} ${pjCount(l)}</td></tr>`; });
+    return `<tr class="click" data-a="edit" data-col="lots" data-id="${esc(l.id)}"><td class="mono">${esc(l.bon||l.id)}<div class="small">${lotNums(l)}</div></td><td>${dfr(l.date)}</td><td>${esc(prodName(prodOf(l))||l.apporteur_erp||'')}${isAdh(l)?' <span class="chip">ADH</span>':''}</td><td>${esc(varLabel(l))}${l.parcelle?`<div class="small muted">${esc(l.parcelle)}</div>`:''}</td><td>${esc(l.categorie||'')}</td><td>${esc(l.culture||'')}</td><td class="n">${fmt(num(l.nb_palox))}</td><td class="n">${fmt(k)}</td><td class="n">${fmt(a)}</td><td class="n">${fmt(pr)}</td><td class="n">${fmt(r)}</td><td class="n muted">${fmt(lotLitres(l))}</td><td><span class="chip ${st[1]}">${st[0]}</span></td><td>${(f=>f[0]==='ADH'?'<span class="muted small">ADH</span>':`<span class="chip ${f[1]}">${f[0]}</span>`)(lotFact(l))}</td><td class="n" title="dont analyse Phytocontrol ${eur(lotAna(l))}">${eur(sumCouts(l)+lotAna(l))}</td><td>${ctrlChip('lots',l)} ${pjCount(l)}</td></tr>`; });
   return `<div class="bar"><div><h2>1 · Apports en industrie</h2><p class="lede">Un lot par apport (bon ERP). Chaque lot passe « À la coop » → « Chez GRENATITUDE » (BL de livraison) → « Pressé » (affecté à une citerne).</p></div>${searchBox('lots')}<button class="btn" data-a="import">Importer export ERP</button><button class="btn" data-a="explots" title="Exporte les apports affichés (recherche et filtres appliqués)">Exporter les apports (Excel)</button><button class="btn pri" data-a="new" data-col="lots">+ Apport</button></div>
   ${lotFilterBar()}
   ${achatBlock(rows)}
-  ${tbl([['Lot'],['Date'],['Apporteur'],['Variété'],['Cat.'],['Culture'],['Palox','n'],['Poids net (kg)','n'],['Livré GRENATITUDE','n'],['Pressé','n'],['À la coop','n'],['L jus estimés','n'],['Statut'],['Coûts','n'],['Contrôles']],tr,
-   `<tr><td colspan="7">${rows.length} lot(s)</td><td class="n">${fmt(tk)}</td><td class="n">${fmt(ta)}</td><td class="n">${fmt(tp)}</td><td class="n">${fmt(tk-ta)}</td><td class="n">${fmt(rows.reduce((a,l)=>a+lotLitres(l),0))}</td><td colspan="3"></td></tr>`,
+  ${factBlock(rows)}
+  ${tbl([['Lot'],['Date'],['Apporteur'],['Variété'],['Cat.'],['Culture'],['Palox','n'],['Poids net (kg)','n'],['Livré GRENATITUDE','n'],['Pressé','n'],['À la coop','n'],['L jus estimés','n'],['Statut'],['Facture'],['Coûts','n'],['Contrôles']],tr,
+   `<tr><td colspan="7">${rows.length} lot(s)</td><td class="n">${fmt(tk)}</td><td class="n">${fmt(ta)}</td><td class="n">${fmt(tp)}</td><td class="n">${fmt(tk-ta)}</td><td class="n">${fmt(rows.reduce((a,l)=>a+lotLitres(l),0))}</td><td colspan="4"></td></tr>`,
    '<b>Aucun apport saisi</b>Saisissez le premier apport ou importez l\'export des lignes d\'apports de l\'ERP (format du fichier 2025).')}`;
 }
 /* --- 2. Pressage --- */
@@ -1396,7 +1413,8 @@ function fieldsOf(col,r){
     case 'producteurs': return [{k:'nom',l:'Contact / nom',req:1,w:'m'},{k:'societe',l:'Société',w:'m'},{k:'mail',l:'Mail',w:'m'},{k:'code_erp',l:'Code apporteur ERP',w:'s',h:'Code court, ex. FBAMPROD (A… adhérent, F… fournisseur)'},{k:'code_ell',l:'Nom fournisseur dans ELL',w:'s',h:'Ex. BAM PRODUCTION — sert à reconnaître l\'apporteur à l\'import'},{k:'adherent',l:'Adhérent',t:'check',w:'s'},
       {k:'dossier',l:'Dossier apporteur',t:'select',o:[['OK','OK'],['NON','NON']],w:'s'},{k:'echantillon',l:'Échantillon',t:'select',o:[['OK','OK'],['NON','NON']],w:'s'},{k:'analyse',l:'Analyse',t:'select',o:[['CONFORME','CONFORME'],['En attente','En attente'],['NON CONFORME','NON CONFORME']],w:'s'},
       {k:'_ana',sep:'Analyse Phytocontrol'},{k:'ana',l:'Analyse à compter',t:'select',o:[['','Auto (échantillon OK ou apports)'],['OUI','Oui'],['NON','Non']],blank:false,w:'m'},{k:'ana_cout',l:'Coût analyse (€ HT)',t:'number',w:'s',h:'Vide = '+fmt(P().analyse_prod,2)+' €'},
-      {k:'ana_fact_num',l:'N° facture de refacturation',w:'s'},{k:'ana_fact_date',l:'Date de refacturation',t:'date',w:'s'},{k:'ana_fact_ht',l:'Montant refacturé HT',t:'number',w:'s',h:'Vide = coût de l\'analyse'}];
+      {k:'ana_fact_num',l:'N° facture de refacturation',w:'s'},{k:'ana_fact_date',l:'Date de refacturation',t:'date',w:'s'},{k:'ana_fact_ht',l:'Montant refacturé HT',t:'number',w:'s',h:'Vide = coût de l\'analyse'},
+      {k:'_fact',sep:'Facture des apports (négoce)'},{k:'fact_num',l:'N° facture producteur',w:'s'},{k:'fact_date',l:'Date de la facture',t:'date',w:'s'},{k:'fact_ht',l:'Montant HT facturé (€)',t:'number',w:'s',h:r.id?'Attendu : '+eur(prodAchat(r.id))+' ('+fmt(prodKg(r.id))+' kg)':''},{k:'fact_pointee',l:'Facture pointée',t:'select',o:[['','Non pointée'],['OUI','Pointée']],w:'s'},{k:'fact_note',l:'Remarque pointage',w:'l'}];
     case 'planmp': return [{k:'annee',l:'Année',t:'number',req:1,w:'s'},{k:'producteur',l:'Producteur',req:1,w:'s'},{k:'variete',l:'Variété',w:'s'},{k:'parcelle',l:'Parcelle',w:'s'},...MP_AN.map(([k,l])=>({k,l,w:'m',h:k==='fosethyl'?'À faire à LQ 0,01 en 2026':''}))];
     case 'commandes': return [
       {k:'num',l:'N° de commande',req:1,w:'s',h:'Repris sur les livraisons pour les rattacher'},{k:'client',l:'Client',req:1,w:'m',list:'dlClients',live:1},{k:'ref_client',l:'Réf. commande client',w:'s'},
@@ -2016,7 +2034,8 @@ document.addEventListener('click',async e=>{
     case 'export': doExport(); break;
     case 'srvout': srvLogout(); break;
     case 'explots': exportLots(); break;
-    case 'lfreset': UI.lf={du:'',au:'',erp:'',st:''}; render(); break;
+    case 'lfreset': UI.lf={du:'',au:'',erp:'',st:'',fact:''}; render(); break;
+    case 'factpt': { const p=clone(S.producteurs[t.dataset.id]); if(!p) break; if(p.fact_pointee==='OUI'){ p.fact_pointee=''; p.fact_pointee_date=''; } else { if(!String(p.fact_num||'').trim()&&!num(p.fact_ht)){ toast('Saisis d\'abord le n° ou le montant de la facture (clic sur le producteur)',5000); break; } p.fact_pointee='OUI'; p.fact_pointee_date=today(); } await save('producteurs',p); UI.factOpen=true; render(); toast(p.fact_pointee?'Facture '+(p.fact_num||'')+' pointée':'Pointage retiré'); break; }
     case 'newtr': openEditor('livraisons'); modalState.r.flux='COOP'; modalState.r.client='STOCK COOP UNI-VERT'; modalState.r.destination='UNI-VERT'; redrawKeep(); break;
     case 'exptraca': exportTraca(pressRows()); break;
     case 'exptraca1': { syncDraft(); const r=modalState.r; exportTraca([{...S.pressages[r.id],...r}]); break; }
