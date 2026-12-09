@@ -1033,22 +1033,25 @@ function exportAc(){ if(typeof XLSX==='undefined') return toast('Module Excel no
    Texte + PDF joints envoyés au webhook n8n « GRENADE Envoi mail producteur » ; historique dans la collection « envois ». */
 const MAIL_HOOK='https://n8n.srv1745823.hstgr.cloud/webhook/grenade-envoi-producteur';
 const MAIL_MAX=3*1024*1024;
+const MAIL_CC='arfaoui@uni-vert.com'; /* toujours en copie (aussi forcé côté n8n) */
 const MAIL_TPL=[
   ['','— Modèle —'],
   ['fact','Facture / relevé d\'apports',
    'Jus de grenade {annee} – votre facture',
    'Bonjour {nom},\n\nVeuillez trouver ci-joint votre facture pour les grenades apportées sur la campagne {annee}.\n\nRécapitulatif :\n- Quantité apportée : {kg} kg\n- Montant : {montant} HT\n- Acomptes déjà versés : {acomptes}\n- Reste à régler : {reste}\n\nNous restons à votre disposition pour toute question.\n\nCordialement,\nSCA UNI-VERT'],
   ['ac','Acompte versé',
-   'Jus de grenade {annee} – acompte sur vos apports',
-   'Bonjour {nom},\n\nNous vous informons du versement d\'un acompte sur vos apports de grenades {annee}. Vous trouverez le détail ci-joint.\n\nCordialement,\nSCA UNI-VERT'],
+   'Grenade Jus {annee} – décompte du 1er acompte',
+   'Bonjour,\n\nVeuillez trouver ci-joint votre décompte correspondant au 1er acompte de la campagne Grenade Jus {annee}.\nCe premier versement concerne les apports de grenades destinés à la transformation en jus sur le début de campagne.\nNous restons à votre disposition pour toute question ou précision concernant le calcul de cet acompte.\nNous vous remercions pour votre confiance et votre collaboration.\n\nCordialement,'],
   ['libre','Message libre','Jus de grenade {annee}','Bonjour {nom},\n\n\n\nCordialement,\nSCA UNI-VERT']];
+const mailProdLabel=x=>[prodName(x),x.societe&&x.societe!==prodName(x)?x.societe:'',prodCode(x),x.adherent?'ADH':''].filter(Boolean).join(' · ');
+function mailFindProd(v){ const q=up(v).trim(); if(!q) return null; const P=list('producteurs'); return P.find(x=>up(mailProdLabel(x))===q)||P.find(x=>[prodName(x),x.societe,prodCode(x)].some(y=>y&&up(y)===q))||(()=>{ const m=P.filter(x=>up(mailProdLabel(x)).includes(q)); return m.length===1?m[0]:null; })(); }
 const prodAcTot=pid=>prodLots(pid).reduce((a,l)=>a+lotAc(l),0);
 const envOf=pid=>list('envois').filter(x=>x.producteurId===pid).sort((a,b)=>String(b.date).localeCompare(a.date));
 function mailFill(s,p){ if(!p) return s; const att=prodAchat(p.id), ac=prodAcTot(p.id);
   return String(s||'').replace(/\{nom\}/g,prodName(p)).replace(/\{societe\}/g,p.societe||prodName(p)).replace(/\{code\}/g,prodCode(p)).replace(/\{annee\}/g,P().annee||'')
     .replace(/\{kg\}/g,fmt(prodKg(p.id))).replace(/\{montant\}/g,eur(att)).replace(/\{acomptes\}/g,eur(ac)).replace(/\{reste\}/g,eur(att-ac)); }
-function mailState(){ return UI.mail=UI.mail||{pid:'',to:'',cc:'',subject:'',body:'',tpl:'',files:[],sending:false,filt:'neg'}; }
-function mailPick(pid){ const M=mailState(), p=S.producteurs[pid]; M.pid=pid; M.to=p?.mail||''; M.files=[];
+function mailState(){ return UI.mail=UI.mail||{pid:'',to:'',cc:MAIL_CC,subject:'',body:'',tpl:'',files:[],sending:false,filt:'neg'}; }
+function mailPick(pid){ const M=mailState(), p=S.producteurs[pid]; M.pid=pid; M.to=p?.mail||''; M.files=[]; if(!up(M.cc).includes(up(MAIL_CC))) M.cc=[M.cc,MAIL_CC].filter(Boolean).join('; ');
   const tp=MAIL_TPL.find(x=>x[0]===M.tpl); if(tp&&tp[0]){ M.subject=mailFill(tp[2],p); M.body=mailFill(tp[3],p); } }
 function vEnvoi(){ const M=mailState(), p=S.producteurs[M.pid], q=up(UI.q.envoi||'').trim();
   const prods=list('producteurs').filter(x=>prodLots(x.id).length||x.mail).filter(x=>M.filt==='all'||(M.filt==='adh'?x.adherent:!x.adherent))
@@ -1060,10 +1063,10 @@ function vEnvoi(){ const M=mailState(), p=S.producteurs[M.pid], q=up(UI.q.envoi|
   const form=`<div class="sec"><h3>Nouveau mail ${p?'· '+esc(prodName(p)):''}</h3>
    ${!SRV.token?'<p class="small" style="color:var(--ko)">Connecte-toi au stockage partagé (mot de passe équipe, bandeau en haut) pour pouvoir envoyer.</p>':''}
    <div class="form">
-    <div class="fld m"><label>Producteur</label><select id="m_pid" data-mprod="1"><option value="">— Choisir —</option>${list('producteurs').sort((a,b)=>prodName(a).localeCompare(prodName(b))).map(x=>`<option value="${esc(x.id)}" ${x.id===M.pid?'selected':''}>${esc(prodName(x))}${x.adherent?' (ADH)':''}</option>`).join('')}</select></div>
+    <div class="fld m"><label>Producteur</label><input id="m_prod" data-mprod="1" list="dlMailProd" autocomplete="off" placeholder="Tape un nom, une société ou un code…" value="${esc(p?mailProdLabel(p):'')}"><datalist id="dlMailProd">${list('producteurs').sort((a,b)=>prodName(a).localeCompare(prodName(b))).map(x=>`<option value="${esc(mailProdLabel(x))}">`).join('')}</datalist></div>
     <div class="fld m"><label>Modèle de texte</label><select id="m_tpl" data-mtpl="1">${MAIL_TPL.map(t=>`<option value="${t[0]}" ${t[0]===M.tpl?'selected':''}>${esc(t[1])}</option>`).join('')}</select></div>
     <div class="fld m"><label>À <span class="req">*</span></label><input id="m_to" data-mf="to" value="${esc(M.to)}" placeholder="adresse@exemple.fr (plusieurs : séparer par ;)"></div>
-    <div class="fld m"><label>Copie (cc)</label><input id="m_cc" data-mf="cc" value="${esc(M.cc)}" placeholder="facultatif"></div>
+    <div class="fld m"><label>Copie (cc)</label><input id="m_cc" data-mf="cc" value="${esc(M.cc)}" placeholder="facultatif"><span class="hint">${esc(MAIL_CC)} est toujours mis en copie.</span></div>
     <div class="fld l"><label>Objet <span class="req">*</span></label><input id="m_subject" data-mf="subject" value="${esc(M.subject)}"></div>
     <div class="fld l"><label>Message</label><textarea id="m_body" data-mf="body" style="min-height:240px">${esc(M.body)}</textarea><span class="hint">Variables remplies au choix du modèle : {nom} {kg} {montant} {acomptes} {reste} {annee}.</span></div>
     <div class="fld l"><label>Pièces jointes (PDF)</label>
@@ -1088,7 +1091,7 @@ async function mailSend(){ const M=mailState(); if(M.sending) return;
   catch(e){ err='Serveur n8n injoignable'; }
   M.sending=false;
   try{ await save('envois',{id:'ENV-'+uid(),date:new Date().toISOString(),producteurId:M.pid,to:M.to,cc:M.cc,subject:M.subject,files:M.files.map(f=>f.name),statut:ok?'Envoyé':'Échec',err}); }catch(_){ }
-  if(ok){ toast('Mail envoyé à '+M.to,4000); const pid=M.pid; UI.mail={...M,pid:'',to:'',cc:'',subject:'',body:'',files:[]}; void pid; }
+  if(ok){ toast('Mail envoyé à '+M.to,4000); const pid=M.pid; UI.mail={...M,pid:'',to:'',cc:MAIL_CC,subject:'',body:'',files:[]}; void pid; }
   else toast('Échec de l\'envoi : '+err,8000);
   render(); }
 
@@ -2174,7 +2177,7 @@ document.addEventListener('click',async e=>{
     case 'mfile': $('#fileMail').click(); break;
     case 'mrm': e.stopPropagation(); mailState().files.splice(+t.dataset.i,1); render(); break;
     case 'msend': await mailSend(); break;
-    case 'mreset': { const M=mailState(); UI.mail={...M,pid:'',to:'',cc:'',subject:'',body:'',files:[]}; render(); break; }
+    case 'mreset': { const M=mailState(); UI.mail={...M,pid:'',to:'',cc:MAIL_CC,subject:'',body:'',files:[]}; render(); break; }
     case 'factpt': { const p=clone(S.producteurs[t.dataset.id]); if(!p) break; if(p.fact_pointee==='OUI'){ p.fact_pointee=''; p.fact_pointee_date=''; } else { if(!String(p.fact_num||'').trim()&&!num(p.fact_ht)){ toast('Saisis d\'abord le n° ou le montant de la facture (clic sur le producteur)',5000); break; } p.fact_pointee='OUI'; p.fact_pointee_date=today(); } await save('producteurs',p); UI.factOpen=true; render(); toast(p.fact_pointee?'Facture '+(p.fact_num||'')+' pointée':'Pointage retiré'); break; }
     case 'newtr': openEditor('livraisons'); modalState.r.flux='COOP'; modalState.r.client='STOCK COOP UNI-VERT'; modalState.r.destination='UNI-VERT'; redrawKeep(); break;
     case 'exptraca': exportTraca(pressRows()); break;
@@ -2200,7 +2203,7 @@ document.addEventListener('change',async e=>{
   const t=e.target;
   if(t.dataset.lf){ UI.lf[t.dataset.lf]=t.value; render(); return; }
   if(t.dataset.acf){ UI.acProd=t.value; render(); return; }
-  if(t.dataset.mprod){ mailPick(t.value); render(); return; }
+  if(t.dataset.mprod){ const x=mailFindProd(t.value); if(x){ mailPick(x.id); render(); } else if(t.value.trim()) toast('Producteur non trouvé : choisis-le dans la liste proposée'); else { mailPick(''); render(); } return; }
   if(t.dataset.mtpl){ const M=mailState(); M.tpl=t.value; const tp=MAIL_TPL.find(x=>x[0]===M.tpl), p=S.producteurs[M.pid]; if(tp&&tp[0]){ M.subject=mailFill(tp[2],p); M.body=mailFill(tp[3],p); } render(); return; }
   if(t.dataset.mfilt){ mailState().filt=t.value; render(); return; }
   if(t.dataset.acst){ UI.acSt=t.value; UI.acProd=''; render(); return; }
