@@ -1040,7 +1040,7 @@ const MAIL_TPL=[
    'Bonjour {nom},\n\nVeuillez trouver ci-joint votre facture pour les grenades apportées sur la campagne {annee}.\n\nRécapitulatif :\n- Quantité apportée : {kg} kg\n- Montant : {montant} HT\n- Acomptes déjà versés : {acomptes}\n- Reste à régler : {reste}\n\nNous restons à votre disposition pour toute question.\n\nCordialement,\nSCA UNI-VERT'],
   ['ac','Acompte versé',
    'Jus de grenade {annee} – acompte sur vos apports',
-   'Bonjour {nom},\n\nNous vous informons du versement d\'un acompte sur vos apports de grenades {annee}. Vous trouverez le détail ci-joint.\n\nÀ ce jour : {kg} kg apportés pour {montant} HT, dont {acomptes} déjà versés (reste {reste}).\n\nLe solde vous sera réglé dès la commercialisation des jus.\n\nCordialement,\nSCA UNI-VERT'],
+   'Bonjour {nom},\n\nNous vous informons du versement d\'un acompte sur vos apports de grenades {annee}. Vous trouverez le détail ci-joint.\n\nCordialement,\nSCA UNI-VERT'],
   ['libre','Message libre','Jus de grenade {annee}','Bonjour {nom},\n\n\n\nCordialement,\nSCA UNI-VERT']];
 const prodAcTot=pid=>prodLots(pid).reduce((a,l)=>a+lotAc(l),0);
 const envOf=pid=>list('envois').filter(x=>x.producteurId===pid).sort((a,b)=>String(b.date).localeCompare(a.date));
